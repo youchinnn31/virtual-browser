@@ -374,7 +374,7 @@ test("SQLite preserves raw marks, selected breakdowns, and means; CSV keeps one 
     assert.ok(csv.slice(1).every((row) => row.split(",").length === 35));
     const cells = csv[3].split(",");
     assert.equal(cells[columns.indexOf("trial_id")], saved[2].trialId);
-    assert.equal(cells[columns.indexOf("network_residual_ms")], "600");
+    assert.equal(cells[columns.indexOf("①＋⑨_network_residual_ms")], "600");
     assert.equal(cells[columns.indexOf("breakdown_status")], "complete");
     const aggregate = (
       await fs.readFile(path.join(store.directory, "summary.csv"), "utf8")
@@ -382,6 +382,7 @@ test("SQLite preserves raw marks, selected breakdowns, and means; CSV keeps one 
       .trim()
       .split("\r\n");
     assert.equal(aggregate[0].split(",").length, 25);
+    assert.equal(aggregate[0].split(",")[13], "①＋⑨_mean_network_residual_ms");
     assert.equal(aggregate[1].split(",")[12], "1200");
 
     // A failure while saving marks must roll back the entire trial update.

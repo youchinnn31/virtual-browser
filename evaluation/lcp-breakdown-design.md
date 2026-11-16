@@ -185,32 +185,32 @@ error, navigation_ms
 ```
 
 既存列の末尾に、以下の順番で18列を追加し、全35列とする。
-この18列は12個の区間値と6個の補助情報である。
+この18列は12個の区間値と6個の補助情報である。CSVの区間カラムには番号を付け、SQLite内では番号なしのカラム名を維持する。
 
-| 順序 | カラム名                       | 型             | 内容                                                                                    |
-| ---- | ------------------------------ | -------------- | --------------------------------------------------------------------------------------- |
-| 18   | first_image_kind               | 文字列・NULL可 | 最初に描画した画像の種類。`lcp` または `viewport`。サーバーの画像番号別記録から取得する |
-| 19   | breakdown_version              | 整数           | 区間定義・計算方法のバージョン。今回の定義は1                                           |
-| 20   | network_residual_ms            | 実数・NULL可   | ①＋⑨。要求・画像伝達等の差分値                                                          |
-| 21   | server_request_ms              | 実数・NULL可   | ②。サーバーの要求受信処理開始からgoto直前                                               |
-| 22   | server_navigation_ms           | 実数・NULL可   | ③。goto直前から解決直後                                                                 |
-| 23   | server_candidate_info_ms       | 実数・NULL可   | ④。goto解決直後から候補情報の取得・保存等の完了                                         |
-| 24   | server_until_target_capture_ms | 実数・NULL可   | ⑤。候補情報の準備完了から対象画像の撮影直前。先行画像の処理も含む                       |
-| 25   | server_capture_ms              | 実数・NULL可   | ⑥。対象画像のscreenshot直前から解決直後                                                 |
-| 26   | server_compression_ms          | 実数・NULL可   | ⑦。対象画像の撮影完了から縮小・圧縮処理完了                                             |
-| 27   | server_payload_ms              | 実数・NULL可   | ⑧。圧縮完了からJSON化を終えて送信する直前                                               |
-| 28   | client_json_parse_ms           | 実数・NULL可   | ⑩。対象画像の端末受信処理開始からJSON解析完了                                           |
-| 29   | client_image_prepare_ms        | 実数・NULL可   | ⑪。JSON解析完了からimage.src設定直前                                                    |
-| 30   | client_load_wait_ms            | 実数・NULL可   | ⑫。image.src設定直前からloadコールバック開始                                            |
-| 31   | client_canvas_ms               | 実数・NULL可   | ⑬。loadコールバック開始からdrawImage直後                                                |
-| 32   | server_elapsed_ms              | 実数・NULL可   | サーバーの要求受信処理開始から対象画像の送信直前までの経過時間                          |
-| 33   | client_elapsed_ms              | 実数・NULL可   | 対象画像の端末受信処理開始からdrawImage直後までの経過時間                               |
-| 34   | breakdown_status               | 文字列         | `complete / partial / invalid / not_measured`                                           |
-| 35   | breakdown_error                | 文字列・NULL可 | 内訳が不完全・不正・未実施である理由。正常時はNULL                                      |
+| 順序 | カラム名                         | 型             | 内容                                                                                    |
+| ---- | -------------------------------- | -------------- | --------------------------------------------------------------------------------------- |
+| 18   | first_image_kind                 | 文字列・NULL可 | 最初に描画した画像の種類。`lcp` または `viewport`。サーバーの画像番号別記録から取得する |
+| 19   | breakdown_version                | 整数           | 区間定義・計算方法のバージョン。今回の定義は1                                           |
+| 20   | ①＋⑨_network_residual_ms         | 実数・NULL可   | ①＋⑨。要求・画像伝達等の差分値                                                          |
+| 21   | ②_server_request_ms              | 実数・NULL可   | ②。サーバーの要求受信処理開始からgoto直前                                               |
+| 22   | ③_server_navigation_ms           | 実数・NULL可   | ③。goto直前から解決直後                                                                 |
+| 23   | ④_server_candidate_info_ms       | 実数・NULL可   | ④。goto解決直後から候補情報の取得・保存等の完了                                         |
+| 24   | ⑤_server_until_target_capture_ms | 実数・NULL可   | ⑤。候補情報の準備完了から対象画像の撮影直前。先行画像の処理も含む                       |
+| 25   | ⑥_server_capture_ms              | 実数・NULL可   | ⑥。対象画像のscreenshot直前から解決直後                                                 |
+| 26   | ⑦_server_compression_ms          | 実数・NULL可   | ⑦。対象画像の撮影完了から縮小・圧縮処理完了                                             |
+| 27   | ⑧_server_payload_ms              | 実数・NULL可   | ⑧。圧縮完了からJSON化を終えて送信する直前                                               |
+| 28   | ⑩_client_json_parse_ms           | 実数・NULL可   | ⑩。対象画像の端末受信処理開始からJSON解析完了                                           |
+| 29   | ⑪_client_image_prepare_ms        | 実数・NULL可   | ⑪。JSON解析完了からimage.src設定直前                                                    |
+| 30   | ⑫_client_load_wait_ms            | 実数・NULL可   | ⑫。image.src設定直前からloadコールバック開始                                            |
+| 31   | ⑬_client_canvas_ms               | 実数・NULL可   | ⑬。loadコールバック開始からdrawImage直後                                                |
+| 32   | server_elapsed_ms                | 実数・NULL可   | サーバーの要求受信処理開始から対象画像の送信直前までの経過時間                          |
+| 33   | client_elapsed_ms                | 実数・NULL可   | 対象画像の端末受信処理開始からdrawImage直後までの経過時間                               |
+| 34   | breakdown_status                 | 文字列         | `complete / partial / invalid / not_measured`                                           |
+| 35   | breakdown_error                  | 文字列・NULL可 | 内訳が不完全・不正・未実施である理由。正常時はNULL                                      |
 
 `server_elapsed_ms` と `client_elapsed_ms` は、それぞれサーバー内7区間・端末内4区間に一致する確認用の値であり、12区間へ追加して合算しない。
 `first_image_kind` と `first_image_index` は同じ画像を示す。画像番号だけでは候補画像かビューポート画像か読み取りにくいため、種類も明示する。
-既存の `navigation_ms` と新しい `server_navigation_ms` は、再アクセスでは同じ境界の値になる。初回は既存の列を従来どおりNULLとし、新しい列には参考用の区間値を保存する。
+既存の `navigation_ms` と新しい `③_server_navigation_ms` は、再アクセスでは同じ境界の値になる。初回は既存の列を従来どおりNULLとし、新しい列には参考用の区間値を保存する。
 
 | breakdown_status | 意味                                                                     |
 | ---------------- | ------------------------------------------------------------------------ |
@@ -228,20 +228,20 @@ error, navigation_ms
 
 数値の例として、次の12区間なら `first_image_ms = 1000` となる。
 
-| 項目                           | ms  |
-| ------------------------------ | --- |
-| network_residual_ms            | 200 |
-| server_request_ms              | 5   |
-| server_navigation_ms           | 600 |
-| server_candidate_info_ms       | 5   |
-| server_until_target_capture_ms | 40  |
-| server_capture_ms              | 25  |
-| server_compression_ms          | 15  |
-| server_payload_ms              | 10  |
-| client_json_parse_ms           | 15  |
-| client_image_prepare_ms        | 5   |
-| client_load_wait_ms            | 78  |
-| client_canvas_ms               | 2   |
+| 項目                             | ms  |
+| -------------------------------- | --- |
+| ①＋⑨_network_residual_ms         | 200 |
+| ②_server_request_ms              | 5   |
+| ③_server_navigation_ms           | 600 |
+| ④_server_candidate_info_ms       | 5   |
+| ⑤_server_until_target_capture_ms | 40  |
+| ⑥_server_capture_ms              | 25  |
+| ⑦_server_compression_ms          | 15  |
+| ⑧_server_payload_ms              | 10  |
+| ⑩_client_json_parse_ms           | 15  |
+| ⑪_client_image_prepare_ms        | 5   |
+| ⑫_client_load_wait_ms            | 78  |
+| ⑬_client_canvas_ms               | 2   |
 
 このとき確認用の `server_elapsed_ms = 700`、`client_elapsed_ms = 100` であり、これらをさらに足すことはしない。
 生の境界時刻は `timing_events` に残し、通常のCSVでは区間値だけを扱う。
@@ -252,7 +252,7 @@ error, navigation_ms
 
 - `breakdown_complete_count`: 既存のLCP採用条件と `breakdown_status = complete` の両方を満たした再アクセス数。
 - `mean_lcp_for_breakdown_ms`: 上記の同じアクセス集合における `first_image_ms` の平均値。
-- 12区間それぞれの平均値: 元のカラム名に `mean_` を付ける。例は `mean_network_residual_ms`、`mean_server_capture_ms`、`mean_client_load_wait_ms`。
+- 12区間それぞれの平均値: 番号を先頭に置き、その後ろに `mean_区間名` を続ける。例は `①＋⑨_mean_network_residual_ms`、`⑥_mean_server_capture_ms`、`⑫_mean_client_load_wait_ms`。
 
 初回アクセスは参考値のため集計から除く。
 既存の正式な中央値と条件をそろえ、初回成功かつ指定の再アクセスn件すべてが採用可能な場合だけ平均値を出す。不足時は件数だけを出し、平均値はNULLとする。

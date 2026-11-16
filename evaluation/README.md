@@ -166,22 +166,22 @@ LCPの内訳は、最初にCanvasへ描画された画像について、1アク�
 サーバは全画像の境界を記録しますが、端末は最初の描画結果だけを既存の `trial:metric` に同梱して返します。
 後続画像の生成・表示や計測値の返却を待機する処理は追加しません。
 
-`measurements.csv` は既存17列の後ろに次の12区間と補助情報を追加した全35列です。単位はすべてミリ秒です。
+`measurements.csv` は既存17列の後ろに次の12区間と補助情報を追加した全35列です。区間カラム名の先頭には対応する番号を付けます。単位はすべてミリ秒です。
 
-| 区間 | カラム                           | 開始 → 終了                                                       |
-| ---- | -------------------------------- | ----------------------------------------------------------------- |
-| ①＋⑨ | `network_residual_ms`            | LCP全体からサーバ内・端末受信後の経過時間を引いた差分             |
-| ②    | `server_request_ms`              | サーバの要求受信処理開始 → goto直前                               |
-| ③    | `server_navigation_ms`           | goto直前 → 解決直後                                               |
-| ④    | `server_candidate_info_ms`       | goto解決直後 → 候補情報の準備完了                                 |
-| ⑤    | `server_until_target_capture_ms` | 候補情報の準備完了 → 対象画像の撮影直前                           |
-| ⑥    | `server_capture_ms`              | 対象画像のscreenshot直前 → 解決直後                               |
-| ⑦    | `server_compression_ms`          | 撮影完了 → サイズ確認・縮小・圧縮完了                             |
-| ⑧    | `server_payload_ms`              | 圧縮完了 → 画像等のJSON化完了後の送信直前                         |
-| ⑩    | `client_json_parse_ms`           | 端末の受信処理開始 → JSON解析完了                                 |
-| ⑪    | `client_image_prepare_ms`        | JSON解析完了 → Uint8Array・Blob・URL等を準備してimage.src設定直前 |
-| ⑫    | `client_load_wait_ms`            | image.src設定直前 → loadコールバック開始                          |
-| ⑬    | `client_canvas_ms`               | loadコールバック開始 → drawImage直後                              |
+| 区間 | カラム                             | 開始 → 終了                                                       |
+| ---- | ---------------------------------- | ----------------------------------------------------------------- |
+| ①＋⑨ | `①＋⑨_network_residual_ms`         | LCP全体からサーバ内・端末受信後の経過時間を引いた差分             |
+| ②    | `②_server_request_ms`              | サーバの要求受信処理開始 → goto直前                               |
+| ③    | `③_server_navigation_ms`           | goto直前 → 解決直後                                               |
+| ④    | `④_server_candidate_info_ms`       | goto解決直後 → 候補情報の準備完了                                 |
+| ⑤    | `⑤_server_until_target_capture_ms` | 候補情報の準備完了 → 対象画像の撮影直前                           |
+| ⑥    | `⑥_server_capture_ms`              | 対象画像のscreenshot直前 → 解決直後                               |
+| ⑦    | `⑦_server_compression_ms`          | 撮影完了 → サイズ確認・縮小・圧縮完了                             |
+| ⑧    | `⑧_server_payload_ms`              | 圧縮完了 → 画像等のJSON化完了後の送信直前                         |
+| ⑩    | `⑩_client_json_parse_ms`           | 端末の受信処理開始 → JSON解析完了                                 |
+| ⑪    | `⑪_client_image_prepare_ms`        | JSON解析完了 → Uint8Array・Blob・URL等を準備してimage.src設定直前 |
+| ⑫    | `⑫_client_load_wait_ms`            | image.src設定直前 → loadコールバック開始                          |
+| ⑬    | `⑬_client_canvas_ms`               | loadコールバック開始 → drawImage直後                              |
 
 全区間が有効な場合、この12列の合計は同じ行の `first_image_ms` と一致します。`lcp_images_ms` や `viewport_ms` の内訳ではありません。
 ⑤には先行候補の検索や先行画像の撮影・圧縮・送信も含みます。対象画像がビューポートなら、先行候補画像やスクロール等の処理も含みます。
@@ -192,7 +192,7 @@ LCPの内訳は、最初にCanvasへ描画された画像について、1アク�
 補助情報は `first_image_kind`、`breakdown_version`、`server_elapsed_ms`、`client_elapsed_ms`、`breakdown_status`、`breakdown_error` です。
 `first_image_kind` は `lcp` または `viewport`、`breakdown_version` は今回の区間定義では1です。
 `server_elapsed_ms` は②〜⑧、`client_elapsed_ms` は⑩〜⑬に対応する経過時間なので、12区間にさらに加算しません。
-初回の区間は参考値として保存し、`server_navigation_ms` にも記録します。従来の初回 `navigation_ms` は空欄のままです。
+初回の区間は参考値として保存し、`③_server_navigation_ms` にも記録します。従来の初回 `navigation_ms` は空欄のままです。
 
 | breakdown_status | 意味                                                                   |
 | ---------------- | ---------------------------------------------------------------------- |
@@ -206,11 +206,12 @@ LCPの内訳は、最初にCanvasへ描画された画像について、1アク�
 内訳の不備だけでは、取得済みのLCP値やページ遷移時間を破棄しません。
 対象画像の記録が揃った後で後続画像が失敗した場合は、アクセスが `failed` でも内訳は `complete` となる場合があります。正式な集計には従来の全LCP候補描画確認も必要です。
 
-`summary.csv` は既存11列の後ろに `breakdown_complete_count`、`mean_lcp_for_breakdown_ms`、12区間の `mean_` 付きカラムを追加した全25列です。
+`summary.csv` は既存11列の後ろに `breakdown_complete_count`、`mean_lcp_for_breakdown_ms`、12区間の `番号_mean_区間名` 形式のカラム（例：`⑥_mean_server_capture_ms`）を追加した全25列です。
 集計対象は、初回を除く、従来のLCP採用条件と `breakdown_status = complete` を満たす再アクセスです。
 初回が成功し、指定n回すべてがこの条件を満たした場合だけ、同じn件で平均LCPと全区間の平均を出します。欠測時は件数を出し、すべての平均欄は空欄にします。
 12区間の平均の合計は `mean_lcp_for_breakdown_ms` に一致します。区間ごとの中央値の合計はLCP中央値に一致するとは限らないため、既存の中央値とは別の平均値として出力します。
 
+番号はCSVの区間カラム名に付け、SQLite内では `server_capture_ms` などの番号なしの名前を使います。
 SQLiteの `trial_breakdowns` に1試行1件の内訳、`timing_events` に元の境界時刻を保存します。
 サーバの時刻は要求受信を0ms、端末の時刻は既存の計測開始を0msとする経過時間です。異なる機器の値を直接引き算しません。
 境界時刻・内訳・従来の試行結果は試行終了時に同じトランザクションで保存し、後から計算を確認できます。

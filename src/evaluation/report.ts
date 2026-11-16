@@ -1,7 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { Summary, TrialResult } from "./protocol";
-import { BREAKDOWN_COLUMNS, BREAKDOWN_SEGMENTS, emptySegments } from "./timing";
+import {
+  BREAKDOWN_COLUMNS,
+  BREAKDOWN_SEGMENTS,
+  breakdownCsvColumn,
+  emptySegments,
+} from "./timing";
 
 export function median(values: number[]): number | null {
   if (values.length === 0) return null;
@@ -137,7 +142,7 @@ export async function exportReports(
       "lcp_image_count",
       "error",
       "navigation_ms",
-      ...BREAKDOWN_COLUMNS.map(([, column]) => column),
+      ...BREAKDOWN_COLUMNS.map(([, column]) => breakdownCsvColumn(column)),
     ],
   ];
   for (const trial of trials) {
@@ -178,7 +183,9 @@ export async function exportReports(
       "median_navigation_ms",
       "breakdown_complete_count",
       "mean_lcp_for_breakdown_ms",
-      ...BREAKDOWN_SEGMENTS.map(([, column]) => `mean_${column}`),
+      ...BREAKDOWN_SEGMENTS.map(([, column]) =>
+        breakdownCsvColumn(column, true),
+      ),
     ],
   ];
   for (const summary of summaries) {

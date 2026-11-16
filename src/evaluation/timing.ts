@@ -1,19 +1,24 @@
 export const BREAKDOWN_VERSION = 1;
 
 export const BREAKDOWN_SEGMENTS = [
-  ["networkResidualMs", "network_residual_ms"],
-  ["serverRequestMs", "server_request_ms"],
-  ["serverNavigationMs", "server_navigation_ms"],
-  ["serverCandidateInfoMs", "server_candidate_info_ms"],
-  ["serverUntilTargetCaptureMs", "server_until_target_capture_ms"],
-  ["serverCaptureMs", "server_capture_ms"],
-  ["serverCompressionMs", "server_compression_ms"],
-  ["serverPayloadMs", "server_payload_ms"],
-  ["clientJsonParseMs", "client_json_parse_ms"],
-  ["clientImagePrepareMs", "client_image_prepare_ms"],
-  ["clientLoadWaitMs", "client_load_wait_ms"],
-  ["clientCanvasMs", "client_canvas_ms"],
+  ["networkResidualMs", "network_residual_ms", "①＋⑨"],
+  ["serverRequestMs", "server_request_ms", "②"],
+  ["serverNavigationMs", "server_navigation_ms", "③"],
+  ["serverCandidateInfoMs", "server_candidate_info_ms", "④"],
+  ["serverUntilTargetCaptureMs", "server_until_target_capture_ms", "⑤"],
+  ["serverCaptureMs", "server_capture_ms", "⑥"],
+  ["serverCompressionMs", "server_compression_ms", "⑦"],
+  ["serverPayloadMs", "server_payload_ms", "⑧"],
+  ["clientJsonParseMs", "client_json_parse_ms", "⑩"],
+  ["clientImagePrepareMs", "client_image_prepare_ms", "⑪"],
+  ["clientLoadWaitMs", "client_load_wait_ms", "⑫"],
+  ["clientCanvasMs", "client_canvas_ms", "⑬"],
 ] as const;
+
+export function breakdownCsvColumn(column: string, mean = false): string {
+  const segment = BREAKDOWN_SEGMENTS.find(([, name]) => name === column);
+  return segment ? `${segment[2]}_${mean ? "mean_" : ""}${column}` : column;
+}
 
 export type SegmentKey = (typeof BREAKDOWN_SEGMENTS)[number][0];
 export type SegmentValues = Record<SegmentKey, number | null>;
