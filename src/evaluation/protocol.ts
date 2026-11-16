@@ -1,3 +1,10 @@
+import {
+  parseTimingReport,
+  type ClientTimingReport,
+  type TrialBreakdown,
+  type BreakdownSummary,
+} from "./timing";
+
 export interface EvaluationConfig {
   urls: string[];
   profiles: string[];
@@ -38,6 +45,7 @@ export interface TrialResult {
   imageCount: number;
   lcpImageCount: number;
   error: string | null;
+  breakdown: TrialBreakdown;
 }
 
 export interface Summary {
@@ -52,6 +60,7 @@ export interface Summary {
   navigationCompletedCount: number;
   navigationMedianMs: number | null;
   status: "complete" | "incomplete";
+  breakdown: BreakdownSummary;
 }
 
 export type ClientMessage =
@@ -59,12 +68,12 @@ export type ClientMessage =
   | { action: "run:abort"; reason: string }
   | { action: "profile:confirmed"; runId: string; profileIndex: number }
   | { action: "trial:start"; trialId: string }
-  | {
+  | ({
       action: "trial:metric";
       trialId: string;
       firstImageMs: number;
       firstImageIndex: number;
-    }
+    } & ClientTimingReport)
   | {
       action: "trial:lcp-complete";
       trialId: string;
@@ -231,6 +240,7 @@ export function parseClientMessage(value: unknown): ClientMessage {
         trialId: text(input["trialId"], "試行ID"),
         firstImageMs: positive(input["firstImageMs"], "初回画像描画時間"),
         firstImageIndex: integer(input["firstImageIndex"], "画像番号", 1),
+        ...parseTimingReport(input),
       };
     case "trial:lcp-complete":
       return {

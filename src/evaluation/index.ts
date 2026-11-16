@@ -18,6 +18,12 @@ import {
   type TrialResult,
 } from "./protocol";
 import { EvaluationStore, type EvaluationRecord } from "./store";
+import {
+  calculateBreakdown,
+  clientTimingEvents,
+  emptyBreakdown,
+  type TimingEvent,
+} from "./timing";
 
 // Keep the normal server's WebP size budget and networkidle2 navigation policy.
 const TARGET_SIZE = (128 / 8) * 1000 * 4;
@@ -47,6 +53,9 @@ interface ActiveTrial {
   imagesEnded: boolean;
   started: boolean;
   metric: Extract<ClientMessage, { action: "trial:metric" }> | null;
+  timingOrigin: number | null;
+  timingEvents: TimingEvent[];
+  imageKinds: Map<number, ImageKind>;
 }
 
 interface Session {
@@ -115,7 +124,26 @@ function waitFor(
   return promise;
 }
 
-function receive(session: Session, message: ClientMessage): void {
+function markServer(
+  trial: ActiveTrial,
+  eventName: string,
+  imageIndex = 0,
+  at = performance.now(),
+): void {
+  if (trial.timingOrigin === null) return;
+  trial.timingEvents.push({
+    source: "server",
+    imageIndex,
+    eventName,
+    elapsedMs: at - trial.timingOrigin,
+  });
+}
+
+function receive(
+  session: Session,
+  message: ClientMessage,
+  receivedAt: number,
+): void {
   if (message.action === "run:abort") {
     session.abort.abort(new Error(message.reason));
     return;
@@ -123,6 +151,10 @@ function receive(session: Session, message: ClientMessage): void {
   if ("trialId" in message) {
     const trial = session.trial;
     if (!trial || message.trialId !== trial.id) return;
+    if (message.action === "trial:start" && trial.timingOrigin === null) {
+      trial.timingOrigin = receivedAt;
+      markServer(trial, "request_received", 0, receivedAt);
+    }
     if (message.action === "trial:error") {
       trial.abort.abort(new Error(message.error));
       return;
@@ -196,10 +228,11 @@ async function sendTrialImage(
   },
 ): Promise<void> {
   const image = await compress(frame.screenshot);
+  markServer(trial, "compression_end", trial.sentCount + 1);
   check(trial.abort.signal);
   trial.sentCount++;
   if (frame.kind === "lcp") trial.lcpImageCount++;
-  send(session.ws, {
+  const message: Extract<ServerMessage, { action: "trial:image" }> = {
     action: "trial:image",
     trialId: trial.id,
     imageIndex: trial.sentCount,
@@ -209,7 +242,13 @@ async function sendTrialImage(
     x: frame.x,
     y: frame.y,
     xpath: frame.xpath,
-  });
+  };
+  trial.imageKinds.set(trial.sentCount, frame.kind);
+  const serialized = JSON.stringify(message);
+  if (session.ws.readyState !== WebSocket.OPEN)
+    throw new Error("client_disconnected");
+  markServer(trial, "send_start", trial.sentCount);
+  session.ws.send(serialized);
 }
 
 async function renderViewport(
@@ -222,8 +261,12 @@ async function renderViewport(
   trial.stage = "viewport";
   trial.imagesEnded = false;
   await page.evaluate(() => window.scrollTo(0, 0));
+  const imageIndex = trial.sentCount + 1;
+  markServer(trial, "capture_start", imageIndex);
+  const screenshot = await page.screenshot({ type: "webp" });
+  markServer(trial, "capture_end", imageIndex);
   await sendTrialImage(session, trial, {
-    screenshot: await page.screenshot({ type: "webp" }),
+    screenshot,
     url,
     kind: "viewport",
     x: 0,
@@ -260,10 +303,13 @@ async function renderImages(
   if (phase === "initial") page.on("console", collect);
   try {
     // Do not override Puppeteer's default navigation timeout.
-    const navigationStartedAt = phase === "revisit" ? performance.now() : null;
+    const navigationStartedAt = performance.now();
+    markServer(trial, "navigation_start", 0, navigationStartedAt);
     await page.goto(evaluation.url, { waitUntil: "networkidle2" });
-    if (navigationStartedAt !== null)
-      trial.navigationMs = performance.now() - navigationStartedAt;
+    const navigationEndedAt = performance.now();
+    markServer(trial, "navigation_end", 0, navigationEndedAt);
+    if (phase === "revisit")
+      trial.navigationMs = navigationEndedAt - navigationStartedAt;
     if (phase === "initial") {
       // Drain entries already queued at the boundary, without another wait period.
       await page.evaluate(() => {
@@ -305,9 +351,11 @@ async function renderImages(
     );
   }
   if (phase === "initial") {
+    markServer(trial, "candidates_ready");
     await renderViewport(session, page, trial, finalUrl);
   } else {
     const candidates = await store.getCandidates(evaluation.evaluationId);
+    markServer(trial, "candidates_ready");
     if (candidates.length === 0) throw new Error("no_lcp_candidates");
     for (const candidate of candidates) {
       check(trial.abort.signal);
@@ -316,8 +364,12 @@ async function renderImages(
       try {
         const box = await element.boundingBox();
         if (!box) continue;
+        const imageIndex = trial.sentCount + 1;
+        markServer(trial, "capture_start", imageIndex);
+        const screenshot = await element.screenshot({ type: "webp" });
+        markServer(trial, "capture_end", imageIndex);
         await sendTrialImage(session, trial, {
-          screenshot: await element.screenshot({ type: "webp" }),
+          screenshot,
           url: finalUrl,
           kind: "lcp",
           x: box.x,
@@ -370,6 +422,9 @@ async function runTrial(
     imagesEnded: false,
     started: false,
     metric: null,
+    timingOrigin: null,
+    timingEvents: [],
+    imageKinds: new Map(),
   };
   session.trial = trial;
   const onAbort = (): void =>
@@ -400,6 +455,7 @@ async function runTrial(
     imageCount: 0,
     lcpImageCount: 0,
     error: null,
+    breakdown: emptyBreakdown(),
   };
   try {
     const start = waitFor(
@@ -467,6 +523,27 @@ async function runTrial(
     result.viewportMs = trial.viewportMs;
     result.allImagesMs = trial.viewportMs;
     result.navigationMs = trial.navigationMs;
+    if (trial.metric) {
+      trial.timingEvents.push(
+        ...clientTimingEvents(
+          trial.metric.firstImageIndex,
+          trial.metric.firstImageMs,
+          trial.metric.clientTiming,
+        ),
+      );
+    }
+    result.breakdown = calculateBreakdown(trial.timingEvents, {
+      started: trial.started,
+      firstImageIndex: result.firstImageIndex,
+      firstImageMs: result.firstImageMs,
+      firstImageKind:
+        result.firstImageIndex === null
+          ? null
+          : (trial.imageKinds.get(result.firstImageIndex) ?? null),
+      ...(trial.metric?.timingError
+        ? { timingError: trial.metric.timingError }
+        : {}),
+    });
     if (result.finalUrl === "" && !page.isClosed())
       result.finalUrl = page.url();
     session.trial = null;
@@ -474,7 +551,7 @@ async function runTrial(
     if (!trial.abort.signal.aborted)
       trial.abort.abort(new Error("trial_finished"));
   }
-  await store.finishTrial(result);
+  await store.finishTrial(result, trial.timingEvents);
   notify(session.ws, { action: "trial:saved", result });
   return result;
 }
@@ -507,6 +584,7 @@ async function skipTrials(
       imageCount: 0,
       lcpImageCount: 0,
       error: reason,
+      breakdown: emptyBreakdown("not_measured", "trial_skipped"),
     };
     await session.store!.finishTrial(result);
     notify(session.ws, { action: "trial:saved", result });
@@ -748,6 +826,7 @@ async function main(): Promise<void> {
         session.abort.abort(new Error("client_disconnected"));
     });
     ws.on("message", (data) => {
+      const receivedAt = performance.now();
       try {
         const message = parseClientMessage(JSON.parse(data.toString()));
         if (message.action === "run:start") {
@@ -771,7 +850,7 @@ async function main(): Promise<void> {
             notify(ws, { action: "error", error: errorText(error) });
           });
         } else if (session?.ws === ws) {
-          receive(session, message);
+          receive(session, message, receivedAt);
         }
       } catch (error) {
         notify(ws, { action: "error", error: errorText(error) });

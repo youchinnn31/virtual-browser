@@ -145,8 +145,8 @@ evaluation/results/<runId>/
 - `measurements.csv`: 初回と各再アクセスの生データ。`first_image_ms` が最初の画像描画時間、`lcp_images_ms` が全LCP候補描画完了時間、`viewport_ms` がビューポート完了時間です。初回の `first_image_ms` は参考値です。
 - `summary.csv`: 全サイト・通信条件を並べた、LCP中央値 (`median_client_lcp_image_ms`) とビューポート中央値 (`median_viewport_ms`)、それぞれの成功数・指定n回・評価状態。
 
-`measurements.csv` の末尾の `navigation_ms` は、再アクセス時にサーバ側で `page.goto()` を呼び出す直前から、`waitUntil: "networkidle2"` で解決した直後までの経過時間です。単位はミリ秒で、サーバの単調時計を使います。初回アクセスは計測対象外で空欄です。画像化・転送・端末描画の時間は含めません。
-`summary.csv` の末尾には `navigation_completed_count` と `median_navigation_ms` を出力します。初回を除く指定n回すべてでページ遷移時間を取得できた場合に中央値を算出し、欠測があれば中央値は空欄とします。
+`measurements.csv` の `navigation_ms` は、再アクセス時にサーバ側で `page.goto()` を呼び出す直前から、`waitUntil: "networkidle2"` で解決した直後までの経過時間です。単位はミリ秒で、サーバの単調時計を使います。初回アクセスは計測対象外で空欄です。画像化・転送・端末描画の時間は含めません。
+`summary.csv` には `navigation_completed_count` と `median_navigation_ms` を出力します。初回を除く指定n回すべてでページ遷移時間を取得できた場合に中央値を算出し、欠測があれば中央値は空欄とします。
 `goto` が成功していれば、その後の候補取得・画像処理・描画が失敗してもページ遷移時間を保存・集計します。`goto` のタイムアウト・エラーとスキップはNULLで、タイムアウト上限を計測値として代入しません。既存のLCP・ビューポートの成功数や評価状態とは独立した集計です。
 
 画面のLCP枚数は候補画像の送信数、総枚数は候補画像とビューポート画像を合わせた送信数です。
@@ -157,6 +157,64 @@ CSVはUTF-8 BOM付きです。NULLは空欄で、失敗を0msには変換しま�
 最初のサイト・通信条件の初回1回＋再アクセスn回が終わるまでは、DBだけが存在し、CSVはまだ生成されません。
 評価中のDBダウンロードは完了を待つよう案内します。
 生成物はGit管理の対象外です。
+
+## LCPの区間内訳
+
+画像・座標・試行ID・画像番号は従来どおり同じJSONで送信します。
+端末とサーバはそれぞれの単調時計で境界時刻を記録し、サーバが `trialId` と `firstImageIndex` で同じ画像の記録を結合します。
+LCPの内訳は、最初にCanvasへ描画された画像について、1アクセスにつき1件です。送信した候補数だけLCP値を増やすことはありません。
+サーバは全画像の境界を記録しますが、端末は最初の描画結果だけを既存の `trial:metric` に同梱して返します。
+後続画像の生成・表示や計測値の返却を待機する処理は追加しません。
+
+`measurements.csv` は既存17列の後ろに次の12区間と補助情報を追加した全35列です。単位はすべてミリ秒です。
+
+| 区間 | カラム                           | 開始 → 終了                                                       |
+| ---- | -------------------------------- | ----------------------------------------------------------------- |
+| ①＋⑨ | `network_residual_ms`            | LCP全体からサーバ内・端末受信後の経過時間を引いた差分             |
+| ②    | `server_request_ms`              | サーバの要求受信処理開始 → goto直前                               |
+| ③    | `server_navigation_ms`           | goto直前 → 解決直後                                               |
+| ④    | `server_candidate_info_ms`       | goto解決直後 → 候補情報の準備完了                                 |
+| ⑤    | `server_until_target_capture_ms` | 候補情報の準備完了 → 対象画像の撮影直前                           |
+| ⑥    | `server_capture_ms`              | 対象画像のscreenshot直前 → 解決直後                               |
+| ⑦    | `server_compression_ms`          | 撮影完了 → サイズ確認・縮小・圧縮完了                             |
+| ⑧    | `server_payload_ms`              | 圧縮完了 → 画像等のJSON化完了後の送信直前                         |
+| ⑩    | `client_json_parse_ms`           | 端末の受信処理開始 → JSON解析完了                                 |
+| ⑪    | `client_image_prepare_ms`        | JSON解析完了 → Uint8Array・Blob・URL等を準備してimage.src設定直前 |
+| ⑫    | `client_load_wait_ms`            | image.src設定直前 → loadコールバック開始                          |
+| ⑬    | `client_canvas_ms`               | loadコールバック開始 → drawImage直後                              |
+
+全区間が有効な場合、この12列の合計は同じ行の `first_image_ms` と一致します。`lcp_images_ms` や `viewport_ms` の内訳ではありません。
+⑤には先行候補の検索や先行画像の撮影・圧縮・送信も含みます。対象画像がビューポートなら、先行候補画像やスクロール等の処理も含みます。
+対象画像の送信後に行った別画像の処理は内訳に加えません。
+⑫は読み込み・イベント通知待ちであり、純粋な画像デコード時間ではありません。⑬も物理画面への表示完了を表す値ではありません。
+①と⑨は個別に測りません。差分には要求の生成、送受信キュー、WebSocket内部処理、受信イベントの実行待ちなども含みます。
+
+補助情報は `first_image_kind`、`breakdown_version`、`server_elapsed_ms`、`client_elapsed_ms`、`breakdown_status`、`breakdown_error` です。
+`first_image_kind` は `lcp` または `viewport`、`breakdown_version` は今回の区間定義では1です。
+`server_elapsed_ms` は②〜⑧、`client_elapsed_ms` は⑩〜⑬に対応する経過時間なので、12区間にさらに加算しません。
+初回の区間は参考値として保存し、`server_navigation_ms` にも記録します。従来の初回 `navigation_ms` は空欄のままです。
+
+| breakdown_status | 意味                                                                   |
+| ---------------- | ---------------------------------------------------------------------- |
+| `complete`       | 12区間すべてが揃い、境界順序や非負性などの確認が通っている             |
+| `partial`        | 一部の計測点や端末からの記録が欠けている                               |
+| `invalid`        | 負の差分、境界順序、計測形式などに不整合がある                         |
+| `not_measured`   | 試行がスキップされた、開始通知が届かなかったなどで計測を開始していない |
+
+欠測はNULL・CSVでは空欄で、実測の0msと区別します。負の差分は0に補正せず `invalid` として保存します。
+`breakdown_error` に内訳の欠測・不整合の理由を保存し、従来の `error` はアクセス全体のエラーとして維持します。
+内訳の不備だけでは、取得済みのLCP値やページ遷移時間を破棄しません。
+対象画像の記録が揃った後で後続画像が失敗した場合は、アクセスが `failed` でも内訳は `complete` となる場合があります。正式な集計には従来の全LCP候補描画確認も必要です。
+
+`summary.csv` は既存11列の後ろに `breakdown_complete_count`、`mean_lcp_for_breakdown_ms`、12区間の `mean_` 付きカラムを追加した全25列です。
+集計対象は、初回を除く、従来のLCP採用条件と `breakdown_status = complete` を満たす再アクセスです。
+初回が成功し、指定n回すべてがこの条件を満たした場合だけ、同じn件で平均LCPと全区間の平均を出します。欠測時は件数を出し、すべての平均欄は空欄にします。
+12区間の平均の合計は `mean_lcp_for_breakdown_ms` に一致します。区間ごとの中央値の合計はLCP中央値に一致するとは限らないため、既存の中央値とは別の平均値として出力します。
+
+SQLiteの `trial_breakdowns` に1試行1件の内訳、`timing_events` に元の境界時刻を保存します。
+サーバの時刻は要求受信を0ms、端末の時刻は既存の計測開始を0msとする経過時間です。異なる機器の値を直接引き算しません。
+境界時刻・内訳・従来の試行結果は試行終了時に同じトランザクションで保存し、後から計算を確認できます。
+区間の詳細な定義は [lcp-breakdown-design.md](lcp-breakdown-design.md) を参照してください。
 
 ## 確認
 

@@ -12,6 +12,12 @@ import type {
   TrialResult,
 } from "./protocol";
 import { exportReports, summarize } from "./report";
+import {
+  BREAKDOWN_COLUMNS,
+  BREAKDOWN_SEGMENTS,
+  type TrialBreakdown,
+  type TimingEvent,
+} from "./timing";
 
 export interface EvaluationRecord {
   evaluationId: string;
@@ -54,7 +60,11 @@ export class EvaluationStore {
           status TEXT NOT NULL DEFAULT 'incomplete', successful_count INTEGER NOT NULL DEFAULT 0,
           median_ms REAL, viewport_successful_count INTEGER NOT NULL DEFAULT 0,
           viewport_median_ms REAL, navigation_completed_count INTEGER NOT NULL DEFAULT 0,
-          navigation_median_ms REAL, UNIQUE(run_id, url, profile)
+          navigation_median_ms REAL,
+          breakdown_complete_count INTEGER NOT NULL DEFAULT 0,
+          mean_lcp_for_breakdown_ms REAL,
+          ${BREAKDOWN_SEGMENTS.map(([, column]) => `mean_${column} REAL`).join(", ")},
+          UNIQUE(run_id, url, profile)
         );
         CREATE TABLE candidates (
           id INTEGER PRIMARY KEY, evaluation_id TEXT NOT NULL REFERENCES evaluations(id),
@@ -69,6 +79,21 @@ export class EvaluationStore {
           image_count INTEGER NOT NULL DEFAULT 0, lcp_image_count INTEGER NOT NULL DEFAULT 0, error TEXT,
           navigation_ms REAL,
           UNIQUE(evaluation_id, phase, visit_index)
+        );
+        CREATE TABLE trial_breakdowns (
+          trial_id TEXT PRIMARY KEY REFERENCES trials(trial_id),
+          first_image_kind TEXT,
+          breakdown_version INTEGER NOT NULL,
+          ${BREAKDOWN_SEGMENTS.map(([, column]) => `${column} REAL`).join(", ")},
+          server_elapsed_ms REAL, client_elapsed_ms REAL,
+          breakdown_status TEXT NOT NULL, breakdown_error TEXT
+        );
+        CREATE TABLE timing_events (
+          trial_id TEXT NOT NULL REFERENCES trials(trial_id),
+          source TEXT NOT NULL CHECK(source IN ('server', 'client')),
+          image_index INTEGER NOT NULL,
+          event_name TEXT NOT NULL, elapsed_ms REAL NOT NULL,
+          PRIMARY KEY(trial_id, source, image_index, event_name)
         );
       `);
       await db.run(
@@ -154,27 +179,58 @@ export class EvaluationStore {
     return trialId;
   }
 
-  async finishTrial(result: TrialResult): Promise<void> {
-    await this.db.run(
-      `UPDATE trials SET ended_at = ?, final_url = ?, status = ?, first_image_ms = ?,
+  async finishTrial(
+    result: TrialResult,
+    events: TimingEvent[] = [],
+  ): Promise<void> {
+    await this.db.exec("BEGIN TRANSACTION");
+    try {
+      await this.db.run(
+        `UPDATE trials SET ended_at = ?, final_url = ?, status = ?, first_image_ms = ?,
        lcp_images_ms = ?, viewport_ms = ?, all_images_ms = ?, first_image_index = ?,
        image_count = ?, lcp_image_count = ?, error = ?, navigation_ms = ?
        WHERE trial_id = ? AND evaluation_id = ?`,
-      new Date().toISOString(),
-      result.finalUrl,
-      result.status,
-      result.firstImageMs,
-      result.lcpImagesMs,
-      result.viewportMs,
-      result.allImagesMs,
-      result.firstImageIndex,
-      result.imageCount,
-      result.lcpImageCount,
-      result.error,
-      result.navigationMs,
-      result.trialId,
-      result.evaluationId,
-    );
+        new Date().toISOString(),
+        result.finalUrl,
+        result.status,
+        result.firstImageMs,
+        result.lcpImagesMs,
+        result.viewportMs,
+        result.allImagesMs,
+        result.firstImageIndex,
+        result.imageCount,
+        result.lcpImageCount,
+        result.error,
+        result.navigationMs,
+        result.trialId,
+        result.evaluationId,
+      );
+      const columns = BREAKDOWN_COLUMNS.map(([, column]) => column);
+      await this.db.run(
+        `INSERT INTO trial_breakdowns(trial_id, ${columns.join(", ")})
+         VALUES (${["?", ...columns.map(() => "?")].join(", ")})
+         ON CONFLICT(trial_id) DO UPDATE SET ${columns.map((column) => `${column} = excluded.${column}`).join(", ")}`,
+        result.trialId,
+        ...BREAKDOWN_COLUMNS.map(([key]) => result.breakdown[key]),
+      );
+      for (const event of events) {
+        await this.db.run(
+          `INSERT INTO timing_events(trial_id, source, image_index, event_name, elapsed_ms)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(trial_id, source, image_index, event_name)
+           DO UPDATE SET elapsed_ms = excluded.elapsed_ms`,
+          result.trialId,
+          event.source,
+          event.imageIndex,
+          event.eventName,
+          event.elapsedMs,
+        );
+      }
+      await this.db.exec("COMMIT");
+    } catch (error) {
+      await this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   async getTrials(evaluationId?: string): Promise<TrialResult[]> {
@@ -184,14 +240,30 @@ export class EvaluationStore {
       viewport_ms AS viewportMs, all_images_ms AS allImagesMs,
       first_image_index AS firstImageIndex, image_count AS imageCount,
       lcp_image_count AS lcpImageCount, error, navigation_ms AS navigationMs`;
-    return evaluationId === undefined
-      ? this.db.all<TrialResult[]>(
-          `SELECT ${columns} FROM trials ORDER BY rowid`,
-        )
-      : this.db.all<TrialResult[]>(
-          `SELECT ${columns} FROM trials WHERE evaluation_id = ? ORDER BY rowid`,
-          evaluationId,
-        );
+    const trials =
+      evaluationId === undefined
+        ? await this.db.all<TrialResult[]>(
+            `SELECT ${columns} FROM trials ORDER BY rowid`,
+          )
+        : await this.db.all<TrialResult[]>(
+            `SELECT ${columns} FROM trials WHERE evaluation_id = ? ORDER BY rowid`,
+            evaluationId,
+          );
+    const breakdowns = await this.db.all<
+      (TrialBreakdown & { trialId: string })[]
+    >(
+      `SELECT trial_id AS trialId, ${BREAKDOWN_COLUMNS.map(([key, column]) => `${column} AS ${key}`).join(", ")}
+       FROM trial_breakdowns`,
+    );
+    const byId = new Map(
+      breakdowns.map(({ trialId, ...breakdown }) => [trialId, breakdown]),
+    );
+    return trials.map((trial) => {
+      const breakdown = byId.get(trial.trialId);
+      if (!breakdown)
+        throw new Error(`missing_trial_breakdown: ${trial.trialId}`);
+      return { ...trial, breakdown };
+    });
   }
 
   async summarize(evaluation: EvaluationRecord): Promise<Summary> {
@@ -200,7 +272,10 @@ export class EvaluationStore {
       await this.getTrials(evaluation.evaluationId),
     );
     await this.db.run(
-      "UPDATE evaluations SET status = ?, successful_count = ?, median_ms = ?, viewport_successful_count = ?, viewport_median_ms = ?, navigation_completed_count = ?, navigation_median_ms = ? WHERE id = ?",
+      `UPDATE evaluations SET status = ?, successful_count = ?, median_ms = ?, viewport_successful_count = ?, viewport_median_ms = ?, navigation_completed_count = ?, navigation_median_ms = ?,
+       breakdown_complete_count = ?, mean_lcp_for_breakdown_ms = ?,
+       ${BREAKDOWN_SEGMENTS.map(([, column]) => `mean_${column} = ?`).join(", ")}
+       WHERE id = ?`,
       summary.status,
       summary.successfulCount,
       summary.medianMs,
@@ -208,6 +283,9 @@ export class EvaluationStore {
       summary.viewportMedianMs,
       summary.navigationCompletedCount,
       summary.navigationMedianMs,
+      summary.breakdown.completeCount,
+      summary.breakdown.meanLcpMs,
+      ...BREAKDOWN_SEGMENTS.map(([key]) => summary.breakdown.means[key]),
       summary.evaluationId,
     );
     return summary;

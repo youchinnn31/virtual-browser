@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { Summary, TrialResult } from "./protocol";
+import { BREAKDOWN_COLUMNS, BREAKDOWN_SEGMENTS, emptySegments } from "./timing";
 
 export function median(values: number[]): number | null {
   if (values.length === 0) return null;
@@ -51,6 +52,24 @@ export function summarize(
     initialSucceeded &&
     revisits.length === evaluation.revisitCount &&
     navigationValues.length === evaluation.revisitCount;
+  const breakdownTrials = revisits.filter(
+    (trial) =>
+      trial.lcpImagesMs !== null &&
+      trial.firstImageMs !== null &&
+      trial.breakdown.status === "complete",
+  );
+  const breakdownComplete =
+    lcpComplete && breakdownTrials.length === evaluation.revisitCount;
+  const means = emptySegments();
+  if (breakdownComplete) {
+    for (const [key] of BREAKDOWN_SEGMENTS) {
+      means[key] =
+        breakdownTrials.reduce(
+          (total, trial) => total + trial.breakdown[key]!,
+          0,
+        ) / breakdownTrials.length;
+    }
+  }
   return {
     ...evaluation,
     successfulCount: values.length,
@@ -60,6 +79,16 @@ export function summarize(
     navigationCompletedCount: navigationValues.length,
     navigationMedianMs: navigationComplete ? median(navigationValues) : null,
     status: lcpComplete && viewportComplete ? "complete" : "incomplete",
+    breakdown: {
+      completeCount: breakdownTrials.length,
+      meanLcpMs: breakdownComplete
+        ? breakdownTrials.reduce(
+            (total, trial) => total + trial.firstImageMs!,
+            0,
+          ) / breakdownTrials.length
+        : null,
+      means,
+    },
   };
 }
 
@@ -108,6 +137,7 @@ export async function exportReports(
       "lcp_image_count",
       "error",
       "navigation_ms",
+      ...BREAKDOWN_COLUMNS.map(([, column]) => column),
     ],
   ];
   for (const trial of trials) {
@@ -130,6 +160,7 @@ export async function exportReports(
       trial.lcpImageCount,
       trial.error,
       trial.navigationMs,
+      ...BREAKDOWN_COLUMNS.map(([key]) => trial.breakdown[key]),
     ]);
   }
   const aggregate: unknown[][] = [
@@ -145,6 +176,9 @@ export async function exportReports(
       "status",
       "navigation_completed_count",
       "median_navigation_ms",
+      "breakdown_complete_count",
+      "mean_lcp_for_breakdown_ms",
+      ...BREAKDOWN_SEGMENTS.map(([, column]) => `mean_${column}`),
     ],
   ];
   for (const summary of summaries) {
@@ -160,6 +194,9 @@ export async function exportReports(
       summary.status,
       summary.navigationCompletedCount,
       summary.navigationMedianMs,
+      summary.breakdown.completeCount,
+      summary.breakdown.meanLcpMs,
+      ...BREAKDOWN_SEGMENTS.map(([key]) => summary.breakdown.means[key]),
     ]);
   }
   for (const [name, rows] of [

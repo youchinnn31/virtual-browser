@@ -317,6 +317,13 @@ test(
         );
         assert.ok(completed.viewportMs >= metric.firstImageMs);
         assert.ok(sent.indexOf(metric) < sent.indexOf(completed));
+        assert.equal(metric.timingVersion, 1);
+        const timing = metric.clientTiming;
+        assert.ok(0 <= timing.receiveMs);
+        assert.ok(timing.receiveMs <= timing.parseEndMs);
+        assert.ok(timing.parseEndMs <= timing.srcStartMs);
+        assert.ok(timing.srcStartMs <= timing.loadCallbackMs);
+        assert.ok(timing.loadCallbackMs <= metric.firstImageMs);
       }
       const lcpCompleted = sent.filter(
         (message) => message.action === "trial:lcp-complete",
@@ -419,6 +426,89 @@ test(
               imageCounts: values.map((value) => value.image_count),
             }),
         );
+        const segmentColumns = [
+          "network_residual_ms",
+          "server_request_ms",
+          "server_navigation_ms",
+          "server_candidate_info_ms",
+          "server_until_target_capture_ms",
+          "server_capture_ms",
+          "server_compression_ms",
+          "server_payload_ms",
+          "client_json_parse_ms",
+          "client_image_prepare_ms",
+          "client_load_wait_ms",
+          "client_canvas_ms",
+        ];
+        for (const value of values) {
+          const breakdown = await db.get(
+            "SELECT * FROM trial_breakdowns WHERE trial_id = ?",
+            value.trial_id,
+          );
+          assert.equal(
+            breakdown.breakdown_status,
+            "complete",
+            JSON.stringify(breakdown),
+          );
+          assert.equal(breakdown.first_image_kind, "viewport");
+          assert.equal(breakdown.server_navigation_ms, value.navigation_ms);
+          assert.ok(
+            Math.abs(
+              segmentColumns.reduce(
+                (sum, column) => sum + breakdown[column],
+                0,
+              ) - value.first_image_ms,
+            ) < 0.000001,
+          );
+          const marks = await db.all(
+            "SELECT * FROM timing_events WHERE trial_id = ?",
+            value.trial_id,
+          );
+          const get = (source, imageIndex, eventName) =>
+            marks.find(
+              (mark) =>
+                mark.source === source &&
+                mark.image_index === imageIndex &&
+                mark.event_name === eventName,
+            ).elapsed_ms;
+          assert.equal(
+            breakdown.server_elapsed_ms,
+            get("server", value.first_image_index, "send_start") -
+              get("server", 0, "request_received"),
+          );
+          assert.equal(
+            breakdown.client_elapsed_ms,
+            get("client", value.first_image_index, "canvas_draw_end") -
+              get("client", value.first_image_index, "image_received"),
+          );
+          assert.equal(
+            marks.filter(
+              (mark) =>
+                mark.source === "server" && mark.event_name === "send_start",
+            ).length,
+            value.image_count,
+          );
+          assert.ok(
+            marks
+              .filter(
+                (mark) => mark.source === "client" && mark.image_index > 0,
+              )
+              .every((mark) => mark.image_index === value.first_image_index),
+          );
+        }
+        assert.equal(evaluations[0].breakdown_complete_count, 5);
+        const meanLcp =
+          values.reduce((sum, value) => sum + value.first_image_ms, 0) /
+          values.length;
+        assert.equal(evaluations[0].mean_lcp_for_breakdown_ms, meanLcp);
+        assert.ok(
+          Math.abs(
+            segmentColumns.reduce(
+              (sum, column) => sum + evaluations[0][`mean_${column}`],
+              0,
+            ) - meanLcp,
+          ) < 0.000001,
+        );
         assert.equal(evaluations[1].median_ms, null);
         assert.equal(evaluations[1].navigation_completed_count, 5);
         assert.ok(evaluations[1].navigation_median_ms > 0);
@@ -434,10 +524,34 @@ test(
               value.navigation_ms > 0,
           ),
         );
+        const partial = await db.all(
+          "SELECT b.* FROM trial_breakdowns b JOIN trials t ON t.trial_id = b.trial_id WHERE t.evaluation_id = ? AND t.phase = 'revisit'",
+          evaluations[1].id,
+        );
+        assert.ok(
+          partial.every(
+            (row) =>
+              row.breakdown_status === "partial" &&
+              row.server_navigation_ms > 0 &&
+              row.network_residual_ms === null &&
+              row.client_json_parse_ms === null,
+          ),
+        );
         const initial = await db.all(
           "SELECT navigation_ms FROM trials WHERE phase = 'initial'",
         );
         assert.ok(initial.every((value) => value.navigation_ms === null));
+        const initialTiming = await db.all(
+          "SELECT b.* FROM trial_breakdowns b JOIN trials t ON t.trial_id = b.trial_id WHERE t.phase = 'initial'",
+        );
+        assert.ok(
+          initialTiming.every(
+            (row) =>
+              row.breakdown_status === "complete" &&
+              row.server_navigation_ms > 0 &&
+              row.first_image_kind === "viewport",
+          ),
+        );
         const run = await db.get("SELECT * FROM runs");
         assert.equal(JSON.parse(run.device_json).devicePixelRatio, 2);
         assert.equal(JSON.parse(run.device_json).width, legacyDevice.width);

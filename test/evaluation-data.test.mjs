@@ -10,7 +10,7 @@ const output = path.resolve("dist/evaluation-tests/data.cjs");
 await build({
   stdin: {
     contents:
-      'export * from "./src/evaluation/protocol"; export * from "./src/evaluation/report"; export * from "./src/evaluation/store";',
+      'export * from "./src/evaluation/protocol"; export * from "./src/evaluation/report"; export * from "./src/evaluation/store"; export * from "./src/evaluation/timing";',
     resolveDir: process.cwd(),
   },
   outfile: output,
@@ -19,8 +19,13 @@ await build({
   format: "cjs",
   packages: "external",
 });
-const { EvaluationStore, median, parseConfig, parseClientMessage } =
-  createRequire(import.meta.url)(output);
+const {
+  EvaluationStore,
+  median,
+  parseConfig,
+  parseClientMessage,
+  emptyBreakdown,
+} = createRequire(import.meta.url)(output);
 
 test("configuration validates URLs, counts, deadlines, and numeric results", () => {
   const config = {
@@ -115,6 +120,7 @@ test("one run keeps candidates isolated and exports only the n revisit values in
           imageCount: index === 0 ? 1 : 3,
           lcpImageCount: index === 0 ? 0 : 2,
           error: failed ? "trial_timeout" : null,
+          breakdown: emptyBreakdown("partial", "missing_client_timing"),
         });
       }
     }
@@ -160,17 +166,19 @@ test("one run keeps candidates isolated and exports only the n revisit values in
     assert.match(summary, /5,4,,4,,incomplete/);
     assert.match(summary, /5,5,300,4,,incomplete/);
     assert.match(summary, /"slow,""network"""/);
-    assert.ok(raw.split("\r\n")[0].endsWith(",navigation_ms"));
-    assert.ok(raw.split("\r\n")[1].endsWith(","));
-    assert.ok(raw.split("\r\n")[6].endsWith(",50"));
-    assert.ok(
-      summary
-        .split("\r\n")[0]
-        .endsWith(",navigation_completed_count,median_navigation_ms"),
-    );
-    assert.ok(summary.split("\r\n")[1].endsWith(",complete,5,30"));
-    assert.ok(summary.split("\r\n")[2].endsWith(",incomplete,4,"));
-    assert.ok(summary.split("\r\n")[3].endsWith(",incomplete,5,30"));
+    const columns = raw.split("\r\n")[0].split(",");
+    assert.equal(columns.length, 35);
+    assert.equal(columns[16], "navigation_ms");
+    assert.equal(columns[34], "breakdown_error");
+    assert.equal(raw.split("\r\n")[1].split(",")[16], "");
+    assert.equal(raw.split("\r\n")[6].split(",")[16], "50");
+    const summaryColumns = summary.split("\r\n")[0].split(",");
+    assert.equal(summaryColumns.length, 25);
+    assert.equal(summaryColumns[10], "median_navigation_ms");
+    assert.equal(summaryColumns[11], "breakdown_complete_count");
+    assert.ok(summary.split("\r\n")[1].includes(",complete,5,30,0,"));
+    assert.ok(summary.split("\r\n")[2].includes(",incomplete,4,,0,"));
+    assert.ok(summary.split("\r\n")[3].includes(",incomplete,5,30,0,"));
     assert.equal((await fs.readdir(root)).length, 1);
   } finally {
     await store.close();

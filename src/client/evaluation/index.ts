@@ -7,6 +7,7 @@ import {
   type Summary,
   type TrialResult,
 } from "../../evaluation/protocol";
+import { BREAKDOWN_VERSION, type ClientTiming } from "../../evaluation/timing";
 
 const settings = document.querySelector<HTMLFormElement>("#settings")!;
 const controls = document.querySelector<HTMLElement>("#evaluation-controls")!;
@@ -194,6 +195,8 @@ function completeIfRendered(trial: Trial): void {
 
 function renderImage(
   message: Extract<ServerMessage, { action: "trial:image" }>,
+  receivedAt: number,
+  parsedAt: number,
 ): void {
   const trial = active;
   if (!trial || trial.id !== message.trialId || abortRequested) return;
@@ -211,6 +214,12 @@ function renderImage(
   }
   if (message.kind === "viewport") trial.viewportIndex = message.imageIndex;
   trial.received.add(message.imageIndex);
+  const clientTiming: ClientTiming = {
+    receiveMs: receivedAt - trial.startedAt,
+    parseEndMs: parsedAt - trial.startedAt,
+    srcStartMs: 0,
+    loadCallbackMs: 0,
+  };
   urlInput.value = message.url;
   const image = new Image();
   const url = URL.createObjectURL(
@@ -218,6 +227,7 @@ function renderImage(
   );
   trial.loading.set(message.imageIndex, { image, url });
   image.onload = () => {
+    const loadAt = performance.now();
     try {
       if (active !== trial || abortRequested) return;
       context.drawImage(image, message.x, message.y);
@@ -231,6 +241,11 @@ function renderImage(
           trialId: trial.id,
           firstImageMs: elapsed,
           firstImageIndex: message.imageIndex,
+          timingVersion: BREAKDOWN_VERSION,
+          clientTiming: {
+            ...clientTiming,
+            loadCallbackMs: loadAt - trial.startedAt,
+          },
         });
         statusElement.textContent =
           trial.phase === "initial"
@@ -249,6 +264,7 @@ function renderImage(
     releaseImage(trial, message.imageIndex);
     failTrial(trial, "image_decode_failed");
   };
+  clientTiming.srcStartMs = performance.now() - trial.startedAt;
   image.src = url;
 }
 
@@ -289,7 +305,11 @@ function addSummary(summary: Summary): void {
     row.insertCell().textContent = value;
 }
 
-function receive(message: ServerMessage): void {
+function receive(
+  message: ServerMessage,
+  receivedAt: number,
+  parsedAt: number,
+): void {
   switch (message.action) {
     case "connection:ready":
       connectionElement.textContent = "接続済み";
@@ -353,7 +373,7 @@ function receive(message: ServerMessage): void {
       break;
     }
     case "trial:image":
-      renderImage(message);
+      renderImage(message, receivedAt, parsedAt);
       break;
     case "trial:images-end":
       if (active?.id === message.trialId) {
@@ -419,8 +439,11 @@ function connect(): void {
     };
   });
   socket.addEventListener("message", (event: MessageEvent<string>) => {
+    const receivedAt = performance.now();
     try {
-      receive(JSON.parse(event.data) as ServerMessage);
+      const message = JSON.parse(event.data) as ServerMessage;
+      const parsedAt = performance.now();
+      receive(message, receivedAt, parsedAt);
     } catch {
       abort("invalid_server_message");
       statusElement.textContent = "受信したデータを処理できませんでした。";

@@ -140,6 +140,17 @@ async function runClient(port, config, options = {}) {
                 firstImageMs:
                   trial.phase === "initial" ? 1 : trial.visitIndex * 100,
                 firstImageIndex: message.imageIndex,
+                ...(options.invalidTiming
+                  ? {
+                      timingVersion: 1,
+                      clientTiming: {
+                        receiveMs: 0,
+                        parseEndMs: 0,
+                        srcStartMs: 0,
+                        loadCallbackMs: 0,
+                      },
+                    }
+                  : {}),
               }),
             );
           }
@@ -352,6 +363,8 @@ test(
             );
             assert.equal(summary.navigationCompletedCount, 5);
             assert.equal(summary.navigationMedianMs, navigationValues[2]);
+            assert.equal(summary.breakdown.completeCount, 0);
+            assert.equal(summary.breakdown.meanLcpMs, null);
           }
           assert.ok(
             summaries.every(
@@ -360,6 +373,13 @@ test(
                 message.summary.successfulCount === 5 &&
                 message.summary.viewportMedianMs === 340 &&
                 message.summary.viewportSuccessfulCount === 5,
+            ),
+          );
+          assert.ok(
+            saved.every(
+              (trial) =>
+                trial.breakdown.status === "partial" &&
+                trial.breakdown.error === "missing_client_timing",
             ),
           );
           const summaryFile = await fetch(
@@ -467,6 +487,8 @@ test(
           ).result;
           assert.equal(skipped.status, "skipped");
           assert.equal(skipped.navigationMs, null);
+          assert.equal(skipped.breakdown.status, "not_measured");
+          assert.equal(skipped.breakdown.error, "trial_skipped");
         },
       );
       await t.test(
@@ -492,6 +514,37 @@ test(
           assert.equal(revisit.firstImageMs, 100);
           assert.equal(revisit.viewportMs, 100);
           assert.equal(revisit.lcpImagesMs, 110);
+        },
+      );
+      await t.test(
+        "invalid optional timing is preserved without discarding confirmed LCP",
+        async () => {
+          const result = await runClient(
+            server.port,
+            {
+              urls: [origin + "/invalid-timing"],
+              profiles: ["test"],
+              revisitCount: 1,
+              trialTimeoutMs: 20000,
+            },
+            { invalidTiming: true },
+          );
+          const revisit = result.messages.find(
+            (message) =>
+              message.action === "trial:saved" &&
+              message.result.phase === "revisit",
+          ).result;
+          assert.equal(revisit.status, "success");
+          assert.equal(revisit.firstImageMs, 100);
+          assert.equal(revisit.breakdown.status, "invalid");
+          assert.equal(revisit.breakdown.error, "negative_network_residual");
+          assert.ok(revisit.breakdown.networkResidualMs < 0);
+          const summary = result.messages.find(
+            (message) => message.action === "evaluation:complete",
+          ).summary;
+          assert.equal(summary.medianMs, 100);
+          assert.equal(summary.breakdown.completeCount, 0);
+          assert.equal(summary.breakdown.meanLcpMs, null);
         },
       );
       await t.test(
