@@ -2,7 +2,6 @@ import {
   parseConfig,
   type ClientMessage,
   type DeviceInfo,
-  type Phase,
   type ServerMessage,
   type Summary,
   type TrialResult,
@@ -26,6 +25,7 @@ const profilePanel = document.querySelector<HTMLElement>("#profile-panel")!;
 const profileName = document.querySelector<HTMLElement>("#profile-name")!;
 const trialUrl = document.querySelector<HTMLElement>("#trial-url")!;
 const canvas = document.querySelector<HTMLCanvasElement>("#browser")!;
+const imageSize = document.querySelector<HTMLOutputElement>("#image-size")!;
 const context = canvas.getContext("2d")!;
 const summaries =
   document.querySelector<HTMLTableSectionElement>("#summaries")!;
@@ -36,13 +36,9 @@ const resultsDirectoryElement =
 
 interface Trial {
   id: string;
-  phase: Phase;
   startedAt: number;
   firstImageMs: number | null;
-  lastLcpDrawMs: number | null;
   expectedCount: number | null;
-  expectedLcpCount: number | null;
-  lcpComplete: boolean;
   viewportIndex: number | null;
   viewportMs: number | null;
   received: Set<number>;
@@ -158,24 +154,6 @@ function failTrial(trial: Trial, error: string): void {
 
 function completeIfRendered(trial: Trial): void {
   if (active !== trial || trial.complete || trial.firstImageMs === null) return;
-  if (trial.phase === "revisit" && !trial.lcpComplete) {
-    const lcpRenderedCount =
-      trial.rendered.size - (trial.viewportMs === null ? 0 : 1);
-    if (
-      trial.expectedLcpCount === null ||
-      lcpRenderedCount !== trial.expectedLcpCount ||
-      trial.lastLcpDrawMs === null
-    )
-      return;
-    trial.lcpComplete = true;
-    statusElement.textContent = "全LCP候補の描画が完了しました。";
-    send({
-      action: "trial:lcp-complete",
-      trialId: trial.id,
-      lcpImagesMs: trial.lastLcpDrawMs,
-      renderedCount: lcpRenderedCount,
-    });
-  }
   if (
     trial.expectedCount === null ||
     trial.received.size !== trial.expectedCount ||
@@ -204,15 +182,11 @@ function renderImage(
     failTrial(trial, "duplicate_or_late_image");
     return;
   }
-  if (
-    (message.kind === "lcp" &&
-      (trial.phase === "initial" || trial.lcpComplete)) ||
-    (message.kind === "viewport" && trial.viewportIndex !== null)
-  ) {
+  if (message.kind !== "viewport" || trial.viewportIndex !== null) {
     failTrial(trial, "invalid_image_stage");
     return;
   }
-  if (message.kind === "viewport") trial.viewportIndex = message.imageIndex;
+  trial.viewportIndex = message.imageIndex;
   trial.received.add(message.imageIndex);
   const clientTiming: ClientTiming = {
     receiveMs: receivedAt - trial.startedAt,
@@ -222,18 +196,25 @@ function renderImage(
   };
   urlInput.value = message.url;
   const image = new Image();
-  const url = URL.createObjectURL(
-    new Blob([new Uint8Array(message.img.data)], { type: "image/webp" }),
-  );
+  const blob = new Blob([new Uint8Array(message.img.data)], {
+    type: "image/webp",
+  });
+  const url = URL.createObjectURL(blob);
   trial.loading.set(message.imageIndex, { image, url });
   image.onload = () => {
     const loadAt = performance.now();
     try {
       if (active !== trial || abortRequested) return;
+      if (
+        canvas.width !== image.naturalWidth ||
+        canvas.height !== image.naturalHeight
+      ) {
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+      }
       context.drawImage(image, message.x, message.y);
       const elapsed = performance.now() - trial.startedAt;
-      if (message.kind === "lcp") trial.lastLcpDrawMs = elapsed;
-      if (message.kind === "viewport") trial.viewportMs = elapsed;
+      trial.viewportMs = elapsed;
       if (trial.firstImageMs === null) {
         trial.firstImageMs = elapsed;
         send({
@@ -247,11 +228,9 @@ function renderImage(
             loadCallbackMs: loadAt - trial.startedAt,
           },
         });
-        statusElement.textContent =
-          trial.phase === "initial"
-            ? `ビューポート：${formatTime(elapsed)}`
-            : `初回画像：${formatTime(elapsed)}・残りの画像を表示中`;
+        statusElement.textContent = `ビューポート：${formatTime(elapsed)}`;
       }
+      imageSize.value = `${blob.size.toLocaleString("ja-JP")} B（${image.naturalWidth} × ${image.naturalHeight} px）`;
       trial.rendered.add(message.imageIndex);
       completeIfRendered(trial);
     } catch {
@@ -282,7 +261,6 @@ function addTrial(result: TrialResult): void {
       : `再アクセス ${result.visitIndex}`,
     formatTime(result.firstImageMs),
     formatTime(result.viewportMs),
-    String(result.lcpImageCount),
     String(result.imageCount),
     result.error ? errorLabel(result.error) : "成功",
   ])
@@ -296,8 +274,6 @@ function addSummary(summary: Summary): void {
   for (const value of [
     summary.url,
     summary.profile,
-    `${summary.successfulCount} / ${summary.revisitCount}`,
-    formatTime(summary.medianMs),
     `${summary.viewportSuccessfulCount} / ${summary.revisitCount}`,
     formatTime(summary.viewportMedianMs),
     summary.status === "complete" ? "完了" : "欠測あり",
@@ -344,20 +320,17 @@ function receive(
         profile: message.profile,
       });
       context.clearRect(0, 0, canvas.width, canvas.height);
+      imageSize.value = "—";
       trialUrl.textContent = `${message.profile} · ${message.url}`;
       statusElement.textContent =
         message.phase === "initial"
           ? "初回：ビューポート表示を準備中"
-          : `再アクセス ${message.visitIndex}：LCP画像を準備中`;
+          : `再アクセス ${message.visitIndex}：ビューポート表示を準備中`;
       const trial: Trial = {
         id: message.trialId,
-        phase: message.phase,
         startedAt: performance.now(),
         firstImageMs: null,
-        lastLcpDrawMs: null,
         expectedCount: null,
-        expectedLcpCount: null,
-        lcpComplete: false,
         viewportIndex: null,
         viewportMs: null,
         received: new Set(),
@@ -378,17 +351,13 @@ function receive(
     case "trial:images-end":
       if (active?.id === message.trialId) {
         if (
-          message.imageCount < 1 ||
-          active.received.size > message.imageCount ||
-          (message.kind === "lcp" &&
-            (active.phase === "initial" || active.lcpComplete)) ||
-          (message.kind === "viewport" && active.viewportIndex === null)
+          message.kind !== "viewport" ||
+          message.imageCount !== 1 ||
+          active.viewportIndex === null
         ) {
           failTrial(active, "invalid_image_count");
         } else {
-          if (message.kind === "lcp")
-            active.expectedLcpCount = message.imageCount;
-          else active.expectedCount = message.imageCount;
+          active.expectedCount = message.imageCount;
           completeIfRendered(active);
         }
       }

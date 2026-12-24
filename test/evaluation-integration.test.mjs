@@ -5,8 +5,9 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
+import sqlite3 from "sqlite3";
+import { open } from "sqlite";
 import WebSocket from "ws";
 
 async function startServer(root, cwd = process.cwd()) {
@@ -61,8 +62,7 @@ async function runClient(port, config, options = {}) {
     if (
       trial.completionSent ||
       trial.viewportEndCount === undefined ||
-      options.withholdCompletion ||
-      (trial.phase === "revisit" && !trial.lcpAcknowledged)
+      options.withholdCompletion
     )
       return;
     trial.completionSent = true;
@@ -79,9 +79,7 @@ async function runClient(port, config, options = {}) {
               trialId: trial.trialId,
               renderedCount: trial.viewportEndCount,
               viewportMs:
-                trial.phase === "initial"
-                  ? 2
-                  : trial.visitIndex * 100 + (options.viewportFirst ? 0 : 40),
+                trial.phase === "initial" ? 2 : trial.visitIndex * 100,
             },
       ),
     );
@@ -128,11 +126,7 @@ async function runClient(port, config, options = {}) {
         if (message.action === "trial:image") {
           const trial = trials.get(message.trialId);
           trial.images.push(message);
-          if (
-            options.viewportFirst && trial.phase === "revisit"
-              ? message.kind === "viewport"
-              : trial.images.length === 1
-          ) {
+          if (trial.images.length === 1) {
             ws.send(
               JSON.stringify({
                 action: "trial:metric",
@@ -158,46 +152,7 @@ async function runClient(port, config, options = {}) {
         if (message.action === "trial:images-end") {
           const trial = trials.get(message.trialId);
           assert.equal(trial.images.length, message.imageCount);
-          if (message.kind === "lcp") {
-            assert.ok(trial.images.every((image) => image.kind === "lcp"));
-            if (options.withholdLcpCompletion) return;
-          }
-          if (
-            message.kind === "lcp" &&
-            (trial.visitIndex === 1 || options.viewportFirst)
-          ) {
-            const readyCount = messages.filter(
-              (item) => item.action === "trial:ready",
-            ).length;
-            const deadline = Date.now() + 5000;
-            while (
-              !trial.images.some((image) => image.kind === "viewport") &&
-              Date.now() < deadline
-            )
-              await delay(10);
-            assert.equal(
-              messages.filter((item) => item.action === "trial:ready").length,
-              readyCount,
-              "must wait for every image to be displayed, not just the first metric",
-            );
-            assert.ok(
-              trial.images.some((image) => image.kind === "viewport"),
-              "viewport must be sent without waiting for the LCP drawing notification",
-            );
-          }
-          if (message.kind === "lcp") {
-            trial.lcpAcknowledged = true;
-            ws.send(
-              JSON.stringify({
-                action: "trial:lcp-complete",
-                trialId: message.trialId,
-                renderedCount: message.imageCount,
-                lcpImagesMs: trial.visitIndex * 100 + 10,
-              }),
-            );
-            finishViewport(trial);
-            return;
-          }
+          assert.equal(message.kind, "viewport");
           trial.viewportEndCount = message.imageCount;
           finishViewport(trial);
         }
@@ -265,7 +220,7 @@ test(
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       if (url === "/missing") {
         res.end(
-          `<html><body><h1 id="${visit === 1 ? "initial-only" : "replacement"}">Visible content</h1></body></html>`,
+          `<html><body>${visit === 3 ? "<h1></h1>" : ""}<h1 id="${visit === 1 ? "initial-only" : "replacement"}">Visible content</h1></body></html>`,
         );
       } else {
         res.end(
@@ -298,7 +253,7 @@ test(
         },
       );
       await t.test(
-        "n=5 runs six visits per evaluation and excludes the viewport value from the median",
+        "n=5 sends one viewport per visit and excludes the initial visit from the median",
         async () => {
           const result = await runClient(
             server.port,
@@ -320,20 +275,9 @@ test(
           );
           assert.equal(result.trials.size, 24);
           for (const trial of result.trials.values()) {
-            assert.ok(trial.images.length > 0);
-            assert.equal(trial.images.at(-1).kind, "viewport");
-            assert.equal(trial.images.at(-1).xpath, null);
-            if (trial.phase === "initial") assert.equal(trial.images.length, 1);
-            else {
-              assert.ok(trial.images.length >= 2);
-              assert.ok(
-                trial.images
-                  .slice(0, -1)
-                  .every(
-                    (image) => image.kind === "lcp" && image.xpath !== null,
-                  ),
-              );
-            }
+            assert.equal(trial.images.length, 1);
+            assert.equal(trial.images[0].kind, "viewport");
+            assert.equal(trial.images[0].xpath, null);
           }
           const summaries = result.messages.filter(
             (message) => message.action === "evaluation:complete",
@@ -371,7 +315,7 @@ test(
               (message) =>
                 message.summary.medianMs === 300 &&
                 message.summary.successfulCount === 5 &&
-                message.summary.viewportMedianMs === 340 &&
+                message.summary.viewportMedianMs === 300 &&
                 message.summary.viewportSuccessfulCount === 5,
             ),
           );
@@ -397,7 +341,7 @@ test(
         },
       );
       await t.test(
-        "missing DOM never falls back to viewport rendering",
+        "an ID change preserves the LCP match, but a sibling index change falls back to networkidle2",
         async () => {
           const result = await runClient(server.port, {
             urls: [origin + "/missing"],
@@ -410,21 +354,52 @@ test(
               message.action === "trial:saved" &&
               message.result.phase === "revisit",
           );
+          const db = await open({
+            filename: path.join(
+              root,
+              result.finished.runId,
+              "evaluation.sqlite",
+            ),
+            driver: sqlite3.Database,
+            mode: sqlite3.OPEN_READONLY,
+          });
+          try {
+            const candidates = await db.all(
+              "SELECT xpath, size FROM candidates",
+            );
+            assert.equal(candidates.length, 1);
+            assert.equal(candidates[0].xpath, "/html[1]/body[1]/h1[1]");
+            assert.ok(candidates[0].size > 0);
+            const triggers = await db.all(
+              `SELECT event_name FROM timing_events JOIN trials USING(trial_id)
+               WHERE event_name LIKE 'capture_trigger_%' ORDER BY visit_index`,
+            );
+            assert.deepEqual(
+              triggers.map(({ event_name }) => event_name),
+              [
+                "capture_trigger_networkidle2",
+                "capture_trigger_lcp",
+                "capture_trigger_networkidle2",
+              ],
+            );
+          } finally {
+            await db.close();
+          }
           assert.equal(revisits.length, 2);
           assert.ok(
             revisits.every(
               (message) =>
-                message.result.status === "failed" &&
-                message.result.error === "no_matching_lcp_element" &&
-                message.result.imageCount === 0 &&
+                message.result.status === "success" &&
+                message.result.lcpImageCount === 0 &&
+                message.result.imageCount === 1 &&
                 message.result.navigationMs > 0,
             ),
           );
           assert.equal(
             result.messages.find(
               (message) => message.action === "evaluation:complete",
-            ).summary.medianMs,
-            null,
+            ).summary.viewportMedianMs,
+            150,
           );
           const summary = result.messages.find(
             (message) => message.action === "evaluation:complete",
@@ -492,32 +467,7 @@ test(
         },
       );
       await t.test(
-        "legacy first-image timing accepts a viewport drawn before LCP candidates",
-        async () => {
-          const result = await runClient(
-            server.port,
-            {
-              urls: [origin + "/viewport-first"],
-              profiles: ["test"],
-              revisitCount: 1,
-              trialTimeoutMs: 20000,
-            },
-            { viewportFirst: true },
-          );
-          const revisit = result.messages.find(
-            (message) =>
-              message.action === "trial:saved" &&
-              message.result.phase === "revisit",
-          ).result;
-          assert.equal(revisit.status, "success");
-          assert.equal(revisit.firstImageIndex, revisit.imageCount);
-          assert.equal(revisit.firstImageMs, 100);
-          assert.equal(revisit.viewportMs, 100);
-          assert.equal(revisit.lcpImagesMs, 110);
-        },
-      );
-      await t.test(
-        "invalid optional timing is preserved without discarding confirmed LCP",
+        "invalid optional timing is preserved without discarding confirmed viewport rendering",
         async () => {
           const result = await runClient(
             server.port,
@@ -548,7 +498,7 @@ test(
         },
       );
       await t.test(
-        "viewport failure retains the independently completed LCP measurement",
+        "viewport failure retains raw timing and excludes the visit from the median",
         async () => {
           const result = await runClient(
             server.port,
@@ -567,48 +517,18 @@ test(
           ).result;
           assert.equal(revisit.status, "failed");
           assert.equal(revisit.firstImageMs, 100);
-          assert.equal(revisit.lcpImagesMs, 110);
+          assert.equal(revisit.lcpImagesMs, null);
           assert.equal(revisit.viewportMs, null);
           const summary = result.messages.find(
             (message) => message.action === "evaluation:complete",
           ).summary;
-          assert.equal(summary.medianMs, 100);
-          assert.equal(summary.successfulCount, 1);
+          assert.equal(summary.medianMs, null);
+          assert.equal(summary.successfulCount, 0);
           assert.equal(summary.viewportMedianMs, null);
           assert.equal(summary.viewportSuccessfulCount, 0);
           assert.ok(revisit.navigationMs > 0);
           assert.equal(summary.navigationCompletedCount, 1);
           assert.equal(summary.navigationMedianMs, revisit.navigationMs);
-        },
-      );
-      await t.test(
-        "viewport is sent without a LCP notification, but the next trial still waits for final completion",
-        async () => {
-          const result = await runClient(
-            server.port,
-            {
-              urls: [origin + "/lcp-timeout"],
-              profiles: ["test"],
-              revisitCount: 1,
-              trialTimeoutMs: 2500,
-            },
-            { withholdLcpCompletion: true },
-          );
-          const trial = [...result.trials.values()].find(
-            (item) => item.phase === "revisit",
-          );
-          assert.ok(trial.images.length > 0);
-          assert.ok(trial.images.some((image) => image.kind === "viewport"));
-          const revisit = result.messages.find(
-            (message) =>
-              message.action === "trial:saved" &&
-              message.result.phase === "revisit",
-          ).result;
-          assert.equal(revisit.error, "trial_timeout");
-          assert.equal(revisit.lcpImagesMs, null);
-          assert.equal(revisit.viewportMs, null);
-          assert.ok(revisit.navigationMs > 0);
-          assert.ok(revisit.navigationMs < 2500);
         },
       );
       await t.test(

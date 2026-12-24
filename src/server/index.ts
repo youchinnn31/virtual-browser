@@ -1,29 +1,26 @@
 "use strict";
 
 import path from "path";
-import fs from "fs";
 
 import express, { Express } from "express";
-import puppeteer from "puppeteer";
-import sharp from "sharp";
+import puppeteer, { KnownDevices } from "puppeteer";
 
 import sqlite3 from "sqlite3";
 import WebSocket, { WebSocketServer } from "ws";
 
-import { LcpEntity } from "./types/lcpEntity";
 import { UrlEntity } from "./types/urlEntity";
 import { WSRequest } from "./types/wsRequest";
 import { WSResponse } from "./types/wsResponse";
 import { UrlRepository } from "./repository/url.repository";
 import { LcpRepository } from "./repository/lcp.repository";
-import { LcpInfo } from "./types/lcpInfo";
+import {
+  installLcpNotifications,
+  navigateForCapture,
+} from "./navigate-for-capture";
 
 const PORT: number = 3000; // 仮想ブラウザのPORT番号
-const DEFAULT_WIDTH: number = 1000;
-const TARGET_SIZE: number = (128 / 8) * 1000 * 4;
 
 const db = new sqlite3.Database("./json.db");
-const lcpFile = fs.readFileSync("./lcp.js", "utf8");
 
 /**
  * 仮想ブラウザの処理
@@ -48,6 +45,7 @@ async function main(): Promise<void> {
   // DB操作用のレポジトリ
   const urlRepository: UrlRepository = new UrlRepository(db);
   const lcpRepository: LcpRepository = new LcpRepository(db);
+  await lcpRepository.initialize();
 
   // headlessブラウザの起動
   const browser = await puppeteer.launch({
@@ -58,25 +56,14 @@ async function main(): Promise<void> {
 
   // pageインスタンスの生成
   const page = await browser.newPage();
+  const device = KnownDevices["Pixel 5"];
+  await page.emulate(device);
   await page.setBypassCSP(true);
   await page.setExtraHTTPHeaders({
     "Accept-Language": "ja-JP",
   });
 
-  // LCPコンテンツ取得用JavaScriptを注入
-  await page.evaluateOnNewDocument(lcpFile);
-
-  // LCP情報を取得したらDBに格納する
-  page.on("console", async (msg) => {
-    if (msg.type() === "trace") {
-      const lcpInfo: LcpInfo = JSON.parse(msg.text());
-      await urlRepository.save(lcpInfo.url);
-      const urlEntity: UrlEntity = await urlRepository.findByUrl(lcpInfo.url);
-      if (urlEntity.access_num === 1) {
-        await lcpRepository.save(lcpInfo.lcp, lcpInfo.xpath, urlEntity.id);
-      }
-    }
-  });
+  await installLcpNotifications(page);
 
   // サーバの起動
   const server = app.listen(PORT, () => {
@@ -104,9 +91,10 @@ async function main(): Promise<void> {
   });
 
   // WebSocketサーバの処理
+  // 全接続で同じ Page を使うため、遷移と撮影を直列化する。
+  let queue = Promise.resolve();
   wss.on("connection", (ws: WebSocket) => {
     console.log("Client connected.");
-    let queue = Promise.resolve();
 
     // リクエストの処理
     ws.on("message", (data) => {
@@ -135,9 +123,6 @@ async function main(): Promise<void> {
             case "scroll":
               await scrollBrowser(req);
               return;
-            case "init":
-              await setConfig(req);
-              return;
             case "click":
               await clickBrowser(req);
               return;
@@ -155,98 +140,24 @@ async function main(): Promise<void> {
      * @param req リクエスト情報
      */
     const getImage = async (req: WSRequest): Promise<void> => {
-      const requestURl: string = req.url;
-
-      // Webサイトにアクセス
-      await page.goto(requestURl, {
-        waitUntil: "networkidle2",
-      });
-
-      // DBにWebサイトの情報を保存
-      await urlRepository.save(page.url());
-      await urlRepository.incrementAccessNumByUrl(page.url());
-
-      const currentUrl: string = page.url();
-      const urlEntity: UrlEntity = await urlRepository.findByUrl(currentUrl);
-
-      // 2回目以降のアクセスかつ初回アクセスが4秒以上の時
-      if (urlEntity && urlEntity.image_lcp > 4000) {
-        // LCPコンテンツ情報を取得
-        const lcps: Array<LcpEntity> = await lcpRepository.findAllByUrlId(
-          urlEntity.id,
-        );
-
-        for (const lcp of lcps!) {
-          // XPathからLCPコンテンツを特定
-          const lcpXpath: string = lcp.xpath;
-          const [lcpContent] = await page.$x(lcpXpath);
-
-          // コンテンツが特定できた場合
-          if (lcpContent) {
-            // 座標を取得用のBoundingBox
-            const lcpBoundingBox = await lcpContent.boundingBox();
-
-            // 座標の特定が可能な場合
-            if (lcpBoundingBox) {
-              // 画像を取得
-              let screenshot: Buffer = await lcpContent.screenshot({
-                type: "webp",
-              });
-
-              // 画像を加工
-              const img = sharp(screenshot);
-              const metadata = await img.metadata();
-              let resizedWidth = metadata.width ?? DEFAULT_WIDTH;
-              while (screenshot.length > TARGET_SIZE) {
-                resizedWidth = Math.trunc(resizedWidth / 2);
-                screenshot = await sharp(screenshot)
-                  .resize(Math.trunc(resizedWidth), null)
-                  .toBuffer();
-              }
-
-              // レスポンスデータ
-              const res: WSResponse = {
-                url: currentUrl,
-                img: screenshot,
-                x: lcpBoundingBox.x,
-                y: lcpBoundingBox.y,
-              };
-
-              // クライアントにLCP画像と座標を送信
-              ws.send(JSON.stringify(res));
-            }
-          }
-        }
+      const profile = await lcpRepository.find(req.url);
+      const { candidate } = await navigateForCapture(
+        page,
+        req.url,
+        profile?.xpath,
+      );
+      const finalUrl = page.url();
+      await urlRepository.save(finalUrl);
+      await urlRepository.incrementAccessNumByUrl(finalUrl);
+      if (!profile && candidate !== undefined) {
+        await lcpRepository.save(req.url, finalUrl, candidate);
       }
+
       await page.evaluate(() => {
         window.scrollTo(0, 0);
       });
 
-      // スクリーンショットを撮影
-      let screenshot = await page.screenshot({ type: "webp" });
-
-      // 画像を加工
-      const img = sharp(screenshot);
-      const metadata = await img.metadata();
-      let resizedWidth = metadata.width ?? DEFAULT_WIDTH;
-      while (screenshot.length > TARGET_SIZE) {
-        resizedWidth = Math.trunc(resizedWidth / 2);
-        screenshot = await sharp(screenshot)
-          .resize(Math.trunc(resizedWidth), null)
-          .webp()
-          .toBuffer();
-      }
-
-      // レスポンスデータ
-      const res: WSResponse = {
-        url: currentUrl,
-        img: screenshot,
-        x: 0,
-        y: 0,
-      };
-
-      // クライアントにビューポート画像を送信
-      ws.send(JSON.stringify(res));
+      await sendViewport();
     };
 
     /**
@@ -272,30 +183,7 @@ async function main(): Promise<void> {
         window.scrollBy(0, scrollAmount);
       }, req.scrollAmount);
 
-      // スクリーンショットを撮影
-      let screenshot: Buffer = await page.screenshot({ type: "webp" });
-
-      // 画像を加工
-      const img = sharp(screenshot);
-      const metadata = await img.metadata();
-      let resizedWidth = metadata.width ?? DEFAULT_WIDTH;
-      while (screenshot.length > TARGET_SIZE) {
-        resizedWidth = Math.trunc(resizedWidth / 2);
-        screenshot = await sharp(screenshot)
-          .resize(Math.trunc(resizedWidth), null)
-          .toBuffer();
-      }
-
-      // レスポンスデータ
-      const res: WSResponse = {
-        url: page.url(),
-        img: screenshot,
-        x: 0,
-        y: 0,
-      };
-
-      // クライアントにビューポート画像を送信
-      ws.send(JSON.stringify(res));
+      await sendViewport();
     };
 
     /**
@@ -311,43 +199,23 @@ async function main(): Promise<void> {
         new Promise((resolve) => setTimeout(resolve, 300)),
       ]);
 
-      let screenshot: Buffer = await page.screenshot({ type: "webp" });
-      let resizedWidth =
-        (await sharp(screenshot).metadata()).width ?? DEFAULT_WIDTH;
-      while (screenshot.length > TARGET_SIZE) {
-        resizedWidth = Math.trunc(resizedWidth / 2);
-        screenshot = await sharp(screenshot)
-          .resize(resizedWidth, null)
-          .toBuffer();
-      }
+      await sendViewport();
+    };
+
+    const sendViewport = async (): Promise<void> => {
+      const screenshot = await page.screenshot({
+        type: "webp",
+        fullPage: false,
+      });
       const res: WSResponse = {
         url: page.url(),
         img: screenshot,
+        viewportWidth: device.viewport.width,
+        viewportHeight: device.viewport.height,
         x: 0,
         y: 0,
       };
       ws.send(JSON.stringify(res));
-    };
-
-    /**
-     * モバイル端末情報を設定する
-     * @param req モバイル端末の情報
-     */
-    const setConfig = async (req: WSRequest): Promise<void> => {
-      const height: number = req.height;
-      const width: number = req.width;
-
-      // ビューポートを設定
-      await page.setViewport({
-        height,
-        width,
-        isMobile: true,
-      });
-
-      // ユーザエージェントを設定
-      if ((await browser.userAgent()) !== req.userAgent) {
-        await page.setUserAgent(req.userAgent);
-      }
     };
   });
 }

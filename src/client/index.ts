@@ -43,18 +43,32 @@ const getBrowser = (): HTMLCanvasElement => {
 /**
  * canvasに画像をレンダリング
  * @param blob 画像のBlob形式
- * @param x X座標
- * @param y y座標
+ * @param viewportWidth 撮影時のビューポート幅
+ * @param viewportHeight 撮影時のビューポート高さ
  */
-const renderSite = async (blob: Blob, x: number, y: number): Promise<void> => {
+const renderSite = (
+  blob: Blob,
+  viewportWidth: number,
+  viewportHeight: number,
+): void => {
   const ctx: CanvasRenderingContext2D = browser.getContext("2d")!;
   const image: HTMLImageElement = new Image();
   const imgUrl: string = URL.createObjectURL(blob);
 
   // 画像がloadされた場合
   image.addEventListener("load", () => {
-    ctx?.drawImage(image, x, y);
+    if (
+      browser.width !== image.naturalWidth ||
+      browser.height !== image.naturalHeight
+    ) {
+      browser.width = image.naturalWidth;
+      browser.height = image.naturalHeight;
+    }
+    ctx.drawImage(image, 0, 0);
+    pageViewport = { width: viewportWidth, height: viewportHeight };
     endTime = performance.now();
+    imageSize.value = `${blob.size.toLocaleString("ja-JP")} B（${image.naturalWidth} × ${image.naturalHeight} px）`;
+    URL.revokeObjectURL(imgUrl);
     if (lcp === 0) {
       lcp = endTime - startTime;
       const data = {
@@ -64,6 +78,7 @@ const renderSite = async (blob: Blob, x: number, y: number): Promise<void> => {
       webSocket.send(JSON.stringify(data));
     }
   });
+  image.addEventListener("error", () => URL.revokeObjectURL(imgUrl));
   image.src = imgUrl;
 };
 
@@ -72,6 +87,8 @@ const webSocket = new WebSocket(wsScheme + location.host);
 const browser: HTMLCanvasElement = getBrowser();
 const urlButton: HTMLButtonElement = getButton("url-button");
 const urlInput: HTMLInputElement = getUrlInput();
+let pageViewport: { width: number; height: number } | null = null;
+const imageSize = document.querySelector<HTMLOutputElement>("#image-size")!;
 
 // 送信ボダンが押されたときの処理
 urlButton.addEventListener("click", () => {
@@ -88,9 +105,10 @@ urlButton.addEventListener("click", () => {
 
 // Canvasの表示座標を、サーバ側ビューポートと同じ内部座標へ変換する。
 browser.addEventListener("click", (event) => {
+  if (!pageViewport) return;
   const rect: DOMRect = browser.getBoundingClientRect();
-  const x = (event.clientX - rect.left) * (browser.width / rect.width);
-  const y = (event.clientY - rect.top) * (browser.height / rect.height);
+  const x = (event.clientX - rect.left) * (pageViewport.width / rect.width);
+  const y = (event.clientY - rect.top) * (pageViewport.height / rect.height);
   webSocket.send(JSON.stringify({ action: "click", x, y }));
 });
 
@@ -105,8 +123,10 @@ browser.addEventListener("touchend", (event) => {
   const scrollEndY: number = event.changedTouches[0]?.clientY ?? -1;
 
   // スクロールされた場合
-  if (scrollStartY > 0 && scrollEndY > 0) {
-    const scrollAmount: number = scrollStartY - scrollEndY;
+  if (pageViewport && scrollStartY > 0 && scrollEndY > 0) {
+    const scrollAmount =
+      (scrollStartY - scrollEndY) *
+      (pageViewport.height / browser.getBoundingClientRect().height);
     const data = {
       action: "scroll",
       scrollAmount: scrollAmount,
@@ -121,7 +141,7 @@ webSocket.onmessage = (event) => {
   const arrayBuffer = new Uint8Array(res.img.data);
   const blob: Blob = new Blob([arrayBuffer.buffer], { type: "image/webp" });
   urlInput.value = res.url;
-  renderSite(blob, res.x, res.y);
+  renderSite(blob, res.viewportWidth, res.viewportHeight);
 };
 
 // モバイル端末の情報をサーバに送信する

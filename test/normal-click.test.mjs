@@ -15,7 +15,7 @@ import { open } from "sqlite";
 import WebSocket from "ws";
 
 test(
-  "the normal LCP browser forwards scaled Canvas clicks, serializes actions, and updates after navigation",
+  "the normal viewport browser forwards scaled Canvas clicks, serializes actions, and updates after navigation",
   { timeout: 45000 },
   async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "normal-click-"));
@@ -84,6 +84,21 @@ test(
       }
       res.setHeader("Content-Type", "text/html");
       res.setHeader("Cache-Control", "no-store");
+      if (req.url === "/large") {
+        res.end(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+          <body style="margin:0"><canvas width="393" height="1600"></canvas>
+          <script>
+            const context = document.querySelector("canvas").getContext("2d");
+            const pixels = context.createImageData(393, 1600);
+            let seed = 123456789;
+            for (let i = 0; i < pixels.data.length; i++) {
+              seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+              pixels.data[i] = i % 4 === 3 ? 255 : seed >>> 24;
+            }
+            context.putImageData(pixels, 0, 0);
+          </script>`);
+        return;
+      }
       res.end(
         req.url === "/next"
           ? '<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0;background:rgb(0,0,200)"><h1>Next page</h1></body></html>'
@@ -157,6 +172,19 @@ test(
         );
       }
       assert.equal(clicked, 1);
+
+      raw.send(JSON.stringify({ action: "image", url: origin + "/large" }));
+      raw.send(JSON.stringify({ action: "scroll", scrollAmount: 400 }));
+      const largeDeadline = Date.now() + 10000;
+      while (frames.length < 4 && Date.now() < largeDeadline) await delay(20);
+      assert.equal(frames.length, 4, log);
+      for (const frame of frames.slice(2)) {
+        const image = Buffer.from(frame.img.data);
+        assert.ok(image.length > 64000);
+        const { width, height } = await sharp(image).metadata();
+        assert.deepEqual({ width, height }, { width: 1179, height: 2553 });
+      }
+      assert.notDeepEqual(frames[2].img, frames[3].img);
       raw.close();
       raw = null;
 
@@ -199,6 +227,10 @@ test(
       await page.waitForFunction(() =>
         window.__sent.some((message) => message.action === "init"),
       );
+      assert.equal(
+        await page.$eval("#url-input", (input) => input.value),
+        "https://www.yahoo.co.jp/",
+      );
       const url = origin + "/interactive";
       await page.$eval(
         "#url-input",
@@ -209,6 +241,15 @@ test(
       );
       await page.click("#url-button");
       await page.waitForFunction(() => window.__draws >= 1);
+      const displayedSize = await page.evaluate(() => {
+        const frame = window.__frames.at(-1);
+        const canvas = document.querySelector("#browser");
+        return {
+          actual: document.querySelector("#image-size").value,
+          expected: `${frame.img.data.length.toLocaleString("ja-JP")} B（${canvas.width} × ${canvas.height} px）`,
+        };
+      });
+      assert.equal(displayedSize.actual, displayedSize.expected);
       db = await open({
         filename: path.join(root, "json.db"),
         driver: sqlite3.Database,
@@ -227,7 +268,7 @@ test(
       );
       assert.ok(
         candidates.count > 0,
-        "the click test must exercise actual LCP candidate rendering",
+        "the revisit must have historical LCP candidates",
       );
       await db.run("UPDATE url SET image_lcp = 5000 WHERE url = ?", url);
       const previous = await page.evaluate(() => ({
@@ -236,25 +277,27 @@ test(
       }));
       await page.click("#url-button");
       await page.waitForFunction(
-        (before, count) => window.__draws >= before.draws + count + 1,
+        (before) => window.__draws > before.draws,
         {},
         previous,
-        candidates.count,
       );
-      const lcpFrames = await page.evaluate(
+      const revisitFrames = await page.evaluate(
         (before) => window.__frames.slice(before.frames),
         previous,
       );
-      assert.ok(lcpFrames.some((frame) => frame.x > 0 || frame.y > 0));
+      assert.equal(revisitFrames.length, 1);
+      assert.equal(revisitFrames[0].x, 0);
+      assert.equal(revisitFrames[0].y, 0);
 
       async function clickCanvas(x, y, touch = false) {
         const point = await page.$eval(
           "#browser",
           (canvas, point) => {
+            const frame = window.__frames.at(-1);
             const rect = canvas.getBoundingClientRect();
             return {
-              x: rect.left + (point.x * rect.width) / canvas.width,
-              y: rect.top + (point.y * rect.height) / canvas.height,
+              x: rect.left + (point.x * rect.width) / frame.viewportWidth,
+              y: rect.top + (point.y * rect.height) / frame.viewportHeight,
             };
           },
           { x, y },

@@ -161,8 +161,7 @@ test(
           ...JSON.parse(event.response.payloadData),
         });
       });
-      // Make LCP images slower than viewport delivery, then observe
-      // actual Canvas draws without depending on the client's private state.
+      // Observe actual Canvas draws without depending on the client's private state.
       await page.evaluateOnNewDocument(() => {
         const frames = [];
         const images = new WeakMap();
@@ -186,9 +185,7 @@ test(
           set(value) {
             const frame = value.startsWith("blob:") ? frames.shift() : null;
             if (frame) images.set(this, frame);
-            if (frame?.kind === "lcp") {
-              setTimeout(() => source.set.call(this, value), 750);
-            } else source.set.call(this, value);
+            source.set.call(this, value);
           },
         });
         const draw = CanvasRenderingContext2D.prototype.drawImage;
@@ -295,13 +292,16 @@ test(
         { timeout: 45000 },
       );
       assert.deepEqual(errors, []);
-      assert.deepEqual(await page.evaluate(canvasGeometry), expectedGeometry);
+      assert.deepEqual(
+        await page.$eval("#browser", (canvas) => [canvas.width, canvas.height]),
+        [1179, 2553],
+      );
       assert.equal(await page.$$eval("#trials tr", (rows) => rows.length), 12);
       assert.deepEqual(
         await page.$$eval("#summaries tr", (rows) =>
           rows.map((row) => row.dataset.status),
         ),
-        ["complete", "incomplete"],
+        ["complete", "complete"],
       );
       const metrics = sent.filter(
         (message) => message.action === "trial:metric",
@@ -309,8 +309,8 @@ test(
       const complete = sent.filter(
         (message) => message.action === "trial:complete",
       );
-      assert.equal(metrics.length, 7);
-      assert.equal(complete.length, 7);
+      assert.equal(metrics.length, 12);
+      assert.equal(complete.length, 12);
       for (const completed of complete) {
         const metric = metrics.find(
           (message) => message.trialId === completed.trialId,
@@ -325,49 +325,29 @@ test(
         assert.ok(timing.srcStartMs <= timing.loadCallbackMs);
         assert.ok(timing.loadCallbackMs <= metric.firstImageMs);
       }
-      const lcpCompleted = sent.filter(
-        (message) => message.action === "trial:lcp-complete",
+      assert.ok(
+        sent.every((message) => message.action !== "trial:lcp-complete"),
       );
-      assert.equal(lcpCompleted.length, 5);
       const draws = await page.evaluate(() => window.__evaluationDraws);
-      for (const lcp of lcpCompleted) {
-        const viewport = events.find(
+      for (const metric of metrics) {
+        const frames = events.filter(
           (message) =>
             message.direction === "received" &&
             message.action === "trial:image" &&
-            message.kind === "viewport" &&
-            message.trialId === lcp.trialId,
+            message.trialId === metric.trialId,
         );
-        const acknowledged = events.find(
-          (message) =>
-            message.direction === "sent" &&
-            message.action === "trial:lcp-complete" &&
-            message.trialId === lcp.trialId,
+        assert.equal(frames.length, 1);
+        assert.equal(frames[0].kind, "viewport");
+        assert.deepEqual(
+          draws.filter((draw) => draw.trialId === metric.trialId),
+          [
+            {
+              trialId: metric.trialId,
+              kind: "viewport",
+              imageIndex: metric.firstImageIndex,
+            },
+          ],
         );
-        assert.ok(viewport);
-        assert.ok(
-          events.indexOf(viewport) < events.indexOf(acknowledged),
-          "viewport delivery must not wait for LCP rendering",
-        );
-        const trialDraws = draws.filter((draw) => draw.trialId === lcp.trialId);
-        assert.equal(trialDraws.length, lcp.renderedCount + 1);
-        assert.ok(trialDraws.slice(1).every((draw) => draw.kind === "lcp"));
-        assert.equal(
-          trialDraws[0].kind,
-          "viewport",
-          "legacy rendering must draw the ready viewport without waiting for delayed LCP images",
-        );
-        const complete = sent.find(
-          (message) =>
-            message.action === "trial:complete" &&
-            message.trialId === lcp.trialId,
-        );
-        assert.ok(complete.viewportMs < lcp.lcpImagesMs);
-        const metric = metrics.find(
-          (message) => message.trialId === lcp.trialId,
-        );
-        assert.equal(metric.firstImageIndex, trialDraws[0].imageIndex);
-        assert.equal(metric.firstImageMs, complete.viewportMs);
       }
       const link = await page.$eval(
         '#downloads a[href$="summary.csv"]',
@@ -410,21 +390,12 @@ test(
         assert.ok(
           values.every(
             (value) =>
-              value.lcp_image_count >= 2 &&
-              value.image_count === value.lcp_image_count + 1 &&
-              value.viewport_ms < value.lcp_images_ms &&
+              value.lcp_image_count === 0 &&
+              value.image_count === 1 &&
+              value.lcp_images_ms === null &&
               value.navigation_ms > 0 &&
-              value.first_image_ms === value.viewport_ms &&
-              value.lcp_images_ms >= value.first_image_ms,
+              value.first_image_ms === value.viewport_ms,
           ),
-          "all saved LCP candidates must be rendered: " +
-            JSON.stringify({
-              candidates: await db.all(
-                "SELECT * FROM candidates WHERE evaluation_id = ?",
-                evaluations[0].id,
-              ),
-              imageCounts: values.map((value) => value.image_count),
-            }),
         );
         const segmentColumns = [
           "network_residual_ms",
@@ -509,7 +480,7 @@ test(
             ) - meanLcp,
           ) < 0.000001,
         );
-        assert.equal(evaluations[1].median_ms, null);
+        assert.ok(evaluations[1].median_ms > 0);
         assert.equal(evaluations[1].navigation_completed_count, 5);
         assert.ok(evaluations[1].navigation_median_ms > 0);
         const missing = await db.all(
@@ -519,22 +490,9 @@ test(
         assert.ok(
           missing.every(
             (value) =>
-              value.status === "failed" &&
-              value.image_count === 0 &&
+              value.status === "success" &&
+              value.image_count === 1 &&
               value.navigation_ms > 0,
-          ),
-        );
-        const partial = await db.all(
-          "SELECT b.* FROM trial_breakdowns b JOIN trials t ON t.trial_id = b.trial_id WHERE t.evaluation_id = ? AND t.phase = 'revisit'",
-          evaluations[1].id,
-        );
-        assert.ok(
-          partial.every(
-            (row) =>
-              row.breakdown_status === "partial" &&
-              row.server_navigation_ms > 0 &&
-              row.network_residual_ms === null &&
-              row.client_json_parse_ms === null,
           ),
         );
         const initial = await db.all(

@@ -26,7 +26,7 @@ export type TrialStatus = "success" | "failed" | "skipped";
 export interface Candidate {
   url: string;
   lcp: number;
-  xpath: string;
+  xpath: string | null;
 }
 
 export interface TrialResult {

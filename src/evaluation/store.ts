@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import sqlite3 from "sqlite3";
 import { open, type Database } from "sqlite";
+import type { LcpCandidate } from "../server/page-lcp";
 import type {
   Candidate,
   DeviceInfo,
@@ -31,6 +32,7 @@ export class EvaluationStore {
     readonly runId: string,
     readonly directory: string,
     private readonly db: Database,
+    private readonly viewportOnly: boolean,
   ) {}
 
   static async create(
@@ -68,7 +70,7 @@ export class EvaluationStore {
         );
         CREATE TABLE candidates (
           id INTEGER PRIMARY KEY, evaluation_id TEXT NOT NULL REFERENCES evaluations(id),
-          url TEXT NOT NULL, lcp_ms REAL NOT NULL, xpath TEXT NOT NULL
+          url TEXT NOT NULL, lcp_ms REAL NOT NULL, xpath TEXT, size REAL
         );
         CREATE TABLE trials (
           trial_id TEXT PRIMARY KEY, evaluation_id TEXT NOT NULL REFERENCES evaluations(id),
@@ -104,7 +106,12 @@ export class EvaluationStore {
         JSON.stringify(device),
         JSON.stringify(metadata),
       );
-      return new EvaluationStore(runId, directory, db);
+      return new EvaluationStore(
+        runId,
+        directory,
+        db,
+        metadata["renderingPolicy"] === "viewport-only",
+      );
     } catch (error) {
       await db.close();
       throw error;
@@ -182,6 +189,7 @@ export class EvaluationStore {
   async finishTrial(
     result: TrialResult,
     events: TimingEvent[] = [],
+    initialCandidate?: LcpCandidate | null,
   ): Promise<void> {
     await this.db.exec("BEGIN TRANSACTION");
     try {
@@ -205,6 +213,20 @@ export class EvaluationStore {
         result.trialId,
         result.evaluationId,
       );
+      if (
+        result.status === "success" &&
+        result.phase === "initial" &&
+        initialCandidate
+      ) {
+        await this.db.run(
+          "INSERT INTO candidates(evaluation_id, url, lcp_ms, xpath, size) VALUES (?, ?, ?, ?, ?)",
+          result.evaluationId,
+          result.finalUrl,
+          initialCandidate.startTime,
+          initialCandidate.xpath,
+          initialCandidate.size,
+        );
+      }
       const columns = BREAKDOWN_COLUMNS.map(([, column]) => column);
       await this.db.run(
         `INSERT INTO trial_breakdowns(trial_id, ${columns.join(", ")})
@@ -270,6 +292,7 @@ export class EvaluationStore {
     const summary = summarize(
       evaluation,
       await this.getTrials(evaluation.evaluationId),
+      this.viewportOnly,
     );
     await this.db.run(
       `UPDATE evaluations SET status = ?, successful_count = ?, median_ms = ?, viewport_successful_count = ?, viewport_median_ms = ?, navigation_completed_count = ?, navigation_median_ms = ?,

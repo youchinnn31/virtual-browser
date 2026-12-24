@@ -2,13 +2,19 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import express from "express";
-import puppeteer, { type BrowserContext, type Page } from "puppeteer";
-import sharp from "sharp";
+import puppeteer, {
+  KnownDevices,
+  type BrowserContext,
+  type Page,
+} from "puppeteer";
+import {
+  installLcpNotifications,
+  navigateForCapture,
+} from "../server/navigate-for-capture";
+import type { LcpCandidate } from "../server/page-lcp";
 import WebSocket, { WebSocketServer } from "ws";
 import {
-  parseCandidate,
   parseClientMessage,
-  type Candidate,
   type ClientMessage,
   type DeviceInfo,
   type EvaluationConfig,
@@ -25,8 +31,8 @@ import {
   type TimingEvent,
 } from "./timing";
 
-// Keep the normal server's WebP size budget and networkidle2 navigation policy.
-const TARGET_SIZE = (128 / 8) * 1000 * 4;
+const captureDeviceName = "Pixel 5";
+const captureDevice = KnownDevices[captureDeviceName];
 const ROOT = path.resolve(__dirname, "..");
 const RESULTS = path.resolve(
   process.env["EVALUATION_RESULTS_DIR"] ??
@@ -41,13 +47,8 @@ interface Waiter {
 
 interface ActiveTrial {
   id: string;
-  phase: Phase;
-  stage: ImageKind;
   abort: AbortController;
   sentCount: number;
-  lcpImageCount: number;
-  lcpImagesSent: boolean;
-  lcpImagesMs: number | null;
   viewportMs: number | null;
   navigationMs: number | null;
   imagesEnded: boolean;
@@ -171,26 +172,10 @@ function receive(
       }
       return;
     }
-    if (message.action === "trial:lcp-complete") {
-      if (
-        trial.phase !== "revisit" ||
-        !trial.metric ||
-        !trial.lcpImagesSent ||
-        trial.lcpImagesMs !== null ||
-        message.renderedCount !== trial.lcpImageCount ||
-        message.lcpImagesMs < trial.metric.firstImageMs
-      ) {
-        trial.abort.abort(new Error("invalid_lcp_render_completion"));
-        return;
-      }
-      trial.lcpImagesMs = message.lcpImagesMs;
-    }
     if (message.action === "trial:complete") {
       if (
         !trial.metric ||
         !trial.imagesEnded ||
-        trial.stage !== "viewport" ||
-        (trial.phase === "revisit" && trial.lcpImagesMs === null) ||
         message.renderedCount !== trial.sentCount ||
         message.viewportMs < trial.metric.firstImageMs
       ) {
@@ -205,52 +190,6 @@ function receive(
   }
 }
 
-async function compress(screenshot: Buffer): Promise<Buffer> {
-  let width = (await sharp(screenshot).metadata()).width ?? 1000;
-  while (screenshot.length > TARGET_SIZE) {
-    if (width <= 1) throw new Error("image_cannot_fit_size_budget");
-    width = Math.max(1, Math.trunc(width / 2));
-    screenshot = await sharp(screenshot).resize(width, null).webp().toBuffer();
-  }
-  return screenshot;
-}
-
-async function sendTrialImage(
-  session: Session,
-  trial: ActiveTrial,
-  frame: {
-    screenshot: Buffer;
-    url: string;
-    kind: ImageKind;
-    x: number;
-    y: number;
-    xpath: string | null;
-  },
-): Promise<void> {
-  const image = await compress(frame.screenshot);
-  markServer(trial, "compression_end", trial.sentCount + 1);
-  check(trial.abort.signal);
-  trial.sentCount++;
-  if (frame.kind === "lcp") trial.lcpImageCount++;
-  const message: Extract<ServerMessage, { action: "trial:image" }> = {
-    action: "trial:image",
-    trialId: trial.id,
-    imageIndex: trial.sentCount,
-    kind: frame.kind,
-    url: frame.url,
-    img: image.toJSON(),
-    x: frame.x,
-    y: frame.y,
-    xpath: frame.xpath,
-  };
-  trial.imageKinds.set(trial.sentCount, frame.kind);
-  const serialized = JSON.stringify(message);
-  if (session.ws.readyState !== WebSocket.OPEN)
-    throw new Error("client_disconnected");
-  markServer(trial, "send_start", trial.sentCount);
-  session.ws.send(serialized);
-}
-
 async function renderViewport(
   session: Session,
   page: Page,
@@ -258,21 +197,32 @@ async function renderViewport(
   url: string,
 ): Promise<void> {
   check(trial.abort.signal);
-  trial.stage = "viewport";
-  trial.imagesEnded = false;
   await page.evaluate(() => window.scrollTo(0, 0));
   const imageIndex = trial.sentCount + 1;
   markServer(trial, "capture_start", imageIndex);
-  const screenshot = await page.screenshot({ type: "webp" });
-  markServer(trial, "capture_end", imageIndex);
-  await sendTrialImage(session, trial, {
-    screenshot,
-    url,
+  const screenshot = await page.screenshot({ type: "webp", fullPage: false });
+  const captureEndedAt = performance.now();
+  markServer(trial, "capture_end", imageIndex, captureEndedAt);
+  // The existing timing schema retains a zero-length compression interval.
+  markServer(trial, "compression_end", imageIndex, captureEndedAt);
+  check(trial.abort.signal);
+  trial.sentCount++;
+  trial.imageKinds.set(imageIndex, "viewport");
+  const serialized = JSON.stringify({
+    action: "trial:image",
+    trialId: trial.id,
+    imageIndex,
     kind: "viewport",
+    url,
+    img: screenshot.toJSON(),
     x: 0,
     y: 0,
     xpath: null,
-  });
+  } satisfies ServerMessage);
+  if (session.ws.readyState !== WebSocket.OPEN)
+    throw new Error("client_disconnected");
+  markServer(trial, "send_start", imageIndex);
+  session.ws.send(serialized);
   trial.imagesEnded = true;
   send(session.ws, {
     action: "trial:images-end",
@@ -282,125 +232,13 @@ async function renderViewport(
   });
 }
 
-async function renderImages(
-  session: Session,
-  page: Page,
-  evaluation: EvaluationRecord,
-  phase: Phase,
-  trial: ActiveTrial,
-): Promise<string> {
-  const store = session.store!;
-  const collected: Candidate[] = [];
-  const collect = (msg: import("puppeteer").ConsoleMessage): void => {
-    if (msg.type() !== "trace") return;
-    try {
-      const candidate = parseCandidate(JSON.parse(msg.text()));
-      if (candidate) collected.push(candidate);
-    } catch {
-      // The target site may emit unrelated console.trace messages.
-    }
-  };
-  if (phase === "initial") page.on("console", collect);
-  try {
-    // Do not override Puppeteer's default navigation timeout.
-    const navigationStartedAt = performance.now();
-    markServer(trial, "navigation_start", 0, navigationStartedAt);
-    await page.goto(evaluation.url, { waitUntil: "networkidle2" });
-    const navigationEndedAt = performance.now();
-    markServer(trial, "navigation_end", 0, navigationEndedAt);
-    if (phase === "revisit")
-      trial.navigationMs = navigationEndedAt - navigationStartedAt;
-    if (phase === "initial") {
-      // Drain entries already queued at the boundary, without another wait period.
-      await page.evaluate(() => {
-        const observer = (
-          window as Window & { __evaluationLcpObserver?: PerformanceObserver }
-        ).__evaluationLcpObserver;
-        if (observer) {
-          for (const entry of observer.takeRecords()) {
-            const candidate = entry as PerformanceEntry & { element?: Element };
-            const getXPath = (
-              window as Window & {
-                getElementXPath?: (element: Element) => string;
-              }
-            ).getElementXPath;
-            if (candidate.element && getXPath) {
-              console.trace(
-                JSON.stringify({
-                  url: location.href,
-                  lcp: entry.startTime,
-                  xpath: getXPath(candidate.element),
-                }),
-              );
-            }
-          }
-          observer.disconnect();
-        }
-      });
-    }
-  } finally {
-    page.off("console", collect);
-  }
-  check(trial.abort.signal);
-  const finalUrl = page.url();
-  if (phase === "initial") {
-    // Ignore candidates from a redirect document that is no longer displayed.
-    await store.saveCandidates(
-      evaluation.evaluationId,
-      collected.filter((candidate) => candidate.url === finalUrl),
-    );
-  }
-  if (phase === "initial") {
-    markServer(trial, "candidates_ready");
-    await renderViewport(session, page, trial, finalUrl);
-  } else {
-    const candidates = await store.getCandidates(evaluation.evaluationId);
-    markServer(trial, "candidates_ready");
-    if (candidates.length === 0) throw new Error("no_lcp_candidates");
-    for (const candidate of candidates) {
-      check(trial.abort.signal);
-      const [element] = await page.$x(candidate.xpath);
-      if (!element) continue;
-      try {
-        const box = await element.boundingBox();
-        if (!box) continue;
-        const imageIndex = trial.sentCount + 1;
-        markServer(trial, "capture_start", imageIndex);
-        const screenshot = await element.screenshot({ type: "webp" });
-        markServer(trial, "capture_end", imageIndex);
-        await sendTrialImage(session, trial, {
-          screenshot,
-          url: finalUrl,
-          kind: "lcp",
-          x: box.x,
-          y: box.y,
-          xpath: candidate.xpath,
-        });
-      } finally {
-        await element.dispose();
-      }
-    }
-    if (trial.sentCount === 0) throw new Error("no_matching_lcp_element");
-    check(trial.abort.signal);
-    trial.imagesEnded = true;
-    trial.lcpImagesSent = true;
-    send(session.ws, {
-      action: "trial:images-end",
-      trialId: trial.id,
-      kind: "lcp",
-      imageCount: trial.sentCount,
-    });
-  }
-  check(trial.abort.signal);
-  return finalUrl;
-}
-
 async function runTrial(
   session: Session,
   page: Page,
   evaluation: EvaluationRecord,
   phase: Phase,
   visitIndex: number,
+  savedXPath?: string | null,
 ): Promise<TrialResult> {
   const store = session.store!;
   const trialId = await store.beginTrial(
@@ -410,13 +248,8 @@ async function runTrial(
   );
   const trial: ActiveTrial = {
     id: trialId,
-    phase,
-    stage: phase === "initial" ? "viewport" : "lcp",
     abort: new AbortController(),
     sentCount: 0,
-    lcpImageCount: 0,
-    lcpImagesSent: false,
-    lcpImagesMs: null,
     viewportMs: null,
     navigationMs: null,
     imagesEnded: false,
@@ -439,6 +272,7 @@ async function runTrial(
     () => trial.abort.abort(new Error("trial_timeout")),
     session.config.trialTimeoutMs,
   );
+  let initialCandidate: LcpCandidate | null | undefined;
   const result: TrialResult = {
     trialId,
     evaluationId: evaluation.evaluationId,
@@ -482,17 +316,21 @@ async function runTrial(
         message.action === "trial:complete" && message.trialId === trialId,
       trial.abort.signal,
     );
-    result.finalUrl = await renderImages(
-      session,
+    const navigation = await navigateForCapture(
       page,
-      evaluation,
-      phase,
-      trial,
+      evaluation.url,
+      savedXPath,
     );
-    if (phase === "revisit") {
-      // Match the normal server: queue viewport processing after LCP sends.
-      await renderViewport(session, page, trial, result.finalUrl);
-    }
+    const { startedAt, readyAt, reason, candidate } = navigation;
+    markServer(trial, "navigation_start", 0, startedAt);
+    markServer(trial, "navigation_end", 0, readyAt);
+    markServer(trial, `capture_trigger_${reason}`, 0, readyAt);
+    if (phase === "revisit") trial.navigationMs = readyAt - startedAt;
+    else initialCandidate = candidate;
+    check(trial.abort.signal);
+    result.finalUrl = page.url();
+    markServer(trial, "candidates_ready");
+    await renderViewport(session, page, trial, result.finalUrl);
     const acknowledgement = await complete;
     check(trial.abort.signal);
     if (acknowledgement.action !== "trial:complete" || !trial.metric)
@@ -503,12 +341,7 @@ async function runTrial(
     result.error = trial.abort.signal.aborted
       ? errorText(signalError(trial.abort.signal))
       : errorText(error);
-    if (
-      !trial.abort.signal.aborted &&
-      !["no_lcp_candidates", "no_matching_lcp_element"].includes(result.error)
-    ) {
-      trial.abort.abort(error);
-    }
+    if (!trial.abort.signal.aborted) trial.abort.abort(error);
   } finally {
     clearTimeout(timer);
     session.abort.signal.removeEventListener("abort", onAbort);
@@ -518,8 +351,6 @@ async function runTrial(
       result.firstImageIndex = trial.metric.firstImageIndex;
     }
     result.imageCount = trial.sentCount;
-    result.lcpImageCount = trial.lcpImageCount;
-    result.lcpImagesMs = trial.lcpImagesMs;
     result.viewportMs = trial.viewportMs;
     result.allImagesMs = trial.viewportMs;
     result.navigationMs = trial.navigationMs;
@@ -551,7 +382,7 @@ async function runTrial(
     if (!trial.abort.signal.aborted)
       trial.abort.abort(new Error("trial_finished"));
   }
-  await store.finishTrial(result, trial.timingEvents);
+  await store.finishTrial(result, trial.timingEvents, initialCandidate);
   notify(session.ws, { action: "trial:saved", result });
   return result;
 }
@@ -595,28 +426,21 @@ async function runEvaluation(
   session: Session,
   context: BrowserContext,
   evaluation: EvaluationRecord,
-  lcpScript: string,
 ): Promise<void> {
   const page = await context.newPage();
   await page.setBypassCSP(true);
   await page.setExtraHTTPHeaders({ "Accept-Language": "ja-JP" });
-  await page.setUserAgent(session.device.userAgent);
-  await page.setViewport({
-    width: session.device.width,
-    height: session.device.height,
-    deviceScaleFactor: 1,
-    isMobile: true,
-  });
-  // Reuse lcp.js and expose its observer only to freeze the initial snapshot.
-  await page.evaluateOnNewDocument(
-    lcpScript + "\nwindow.__evaluationLcpObserver = observer;",
-  );
+  await page.emulate(captureDevice);
   try {
+    await installLcpNotifications(page);
     const initial = await runTrial(session, page, evaluation, "initial", 0);
     if (initial.status !== "success") {
       await skipTrials(session, evaluation, 1, "initial_access_failed");
       return;
     }
+    const [target] = await session.store!.getCandidates(
+      evaluation.evaluationId,
+    );
     for (let index = 1; index <= evaluation.revisitCount; index++) {
       check(session.abort.signal);
       const result = await runTrial(
@@ -625,6 +449,7 @@ async function runEvaluation(
         evaluation,
         "revisit",
         index,
+        target?.xpath,
       );
       if (result.status !== "success" && page.isClosed()) {
         // Replacing the browser would change the within-evaluation cache state.
@@ -653,7 +478,6 @@ async function main(): Promise<void> {
     ignoreHTTPSErrors: true,
     args,
   });
-  const lcpScript = await fs.readFile(path.join(ROOT, "lcp.js"), "utf8");
   const buildInfo: unknown = JSON.parse(
     await fs.readFile(path.join(ROOT, "build-info.json"), "utf8"),
   );
@@ -709,11 +533,14 @@ async function main(): Promise<void> {
           build: buildInfo,
           browserVersion: await browser.version(),
           nodeVersion: process.version,
-          serverDeviceScaleFactor: 1,
-          imageSizeBudgetBytes: TARGET_SIZE,
+          serverDeviceScaleFactor: captureDevice.viewport.deviceScaleFactor,
+          serverViewport: captureDevice.viewport,
+          serverDevice: captureDeviceName,
+          imageSizeBudgetBytes: null,
           throttling: "external-charles",
           navigationWaitUntil: "networkidle2",
-          renderingPolicy: "legacy-load-completion-order",
+          revisitCaptureTrigger: "lcp-match-or-networkidle2",
+          renderingPolicy: "viewport-only",
           protocolVersion: 2,
         },
       );
@@ -751,7 +578,7 @@ async function main(): Promise<void> {
           );
           const context = await browser.createIncognitoBrowserContext();
           try {
-            await runEvaluation(current, context, evaluation, lcpScript);
+            await runEvaluation(current, context, evaluation);
           } finally {
             await context.close().catch(() => undefined);
             const summary = await store.summarize(evaluation);

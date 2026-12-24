@@ -21,9 +21,15 @@
     <h1>仮想Webブラウザ</h1>
     <div id="nav">
       <label for="url-input">URL:</label>
-      <input id="url-input" type="url" name="url" />
+      <input
+        id="url-input"
+        type="url"
+        name="url"
+        value="https://www.yahoo.co.jp/"
+      />
       <button id="url-button" type="submit">送信</button>
     </div>
+    <div>画像サイズ <output id="image-size">—</output></div>
     <canvas id="browser"></canvas>
   </body>
 </html>

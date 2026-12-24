@@ -22,17 +22,19 @@ export function summarize(
     "evaluationId" | "url" | "profile" | "revisitCount"
   >,
   trials: TrialResult[],
+  viewportOnly = false,
 ): Summary {
   const revisits = trials.filter(
     (trial) =>
       trial.evaluationId === evaluation.evaluationId &&
       trial.phase === "revisit",
   );
-  const values = revisits
-    .filter(
-      (trial) => trial.lcpImagesMs !== null && trial.firstImageMs !== null,
-    )
-    .map((trial) => trial.firstImageMs!);
+  const measuredTrials = revisits.filter(
+    (trial) =>
+      trial.firstImageMs !== null &&
+      (viewportOnly ? trial.viewportMs !== null : trial.lcpImagesMs !== null),
+  );
+  const values = measuredTrials.map((trial) => trial.firstImageMs!);
   const initialSucceeded = trials.some(
     (trial) =>
       trial.evaluationId === evaluation.evaluationId &&
@@ -45,7 +47,7 @@ export function summarize(
   const navigationValues = revisits
     .filter((trial) => trial.navigationMs !== null)
     .map((trial) => trial.navigationMs!);
-  const lcpComplete =
+  const firstImageComplete =
     initialSucceeded &&
     revisits.length === evaluation.revisitCount &&
     values.length === evaluation.revisitCount;
@@ -57,14 +59,11 @@ export function summarize(
     initialSucceeded &&
     revisits.length === evaluation.revisitCount &&
     navigationValues.length === evaluation.revisitCount;
-  const breakdownTrials = revisits.filter(
-    (trial) =>
-      trial.lcpImagesMs !== null &&
-      trial.firstImageMs !== null &&
-      trial.breakdown.status === "complete",
+  const breakdownTrials = measuredTrials.filter(
+    (trial) => trial.breakdown.status === "complete",
   );
   const breakdownComplete =
-    lcpComplete && breakdownTrials.length === evaluation.revisitCount;
+    firstImageComplete && breakdownTrials.length === evaluation.revisitCount;
   const means = emptySegments();
   if (breakdownComplete) {
     for (const [key] of BREAKDOWN_SEGMENTS) {
@@ -78,12 +77,12 @@ export function summarize(
   return {
     ...evaluation,
     successfulCount: values.length,
-    medianMs: lcpComplete ? median(values) : null,
+    medianMs: firstImageComplete ? median(values) : null,
     viewportSuccessfulCount: viewportValues.length,
     viewportMedianMs: viewportComplete ? median(viewportValues) : null,
     navigationCompletedCount: navigationValues.length,
     navigationMedianMs: navigationComplete ? median(navigationValues) : null,
-    status: lcpComplete && viewportComplete ? "complete" : "incomplete",
+    status: firstImageComplete && viewportComplete ? "complete" : "incomplete",
     breakdown: {
       completeCount: breakdownTrials.length,
       meanLcpMs: breakdownComplete
