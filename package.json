@@ -22,6 +22,7 @@
     "evaluation:build": "node build.evaluation.mjs",
     "evaluation:start": "node dist/evaluation/server/index.js",
     "evaluation:test": "node --test test/evaluation-*.test.mjs",
+    "measure:lcp-networkidle2": "node evaluation/measure-lcp-networkidle2.mjs",
     "evaluation": "npm-run-all evaluation:build evaluation:start"
   },
   "keywords": [],
@@ -46,6 +47,7 @@
   "dependencies": {
     "chrome-launcher": "^1.1.2",
     "ejs": "^3.1.10",
+    "exceljs": "^4.4.0",
     "express": "^4.21.1",
     "lighthouse": "^12.2.2",
     "puppeteer": "^21.11.0",

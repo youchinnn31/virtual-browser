@@ -2,3 +2,4 @@ dist/
 node_modules/
 *.png
 *.db
+/lcp-networkidle2.xlsx

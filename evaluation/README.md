@@ -3,7 +3,27 @@
 通常用の `src/server/index.ts` は使わず、独立した `src/evaluation/index.ts` を起動します。
 画像処理と評価進行は評価用の `index.ts` に実装しています。
 
-## 起動
+## LCPとnetworkidle2の発生順を比較する
+
+リポジトリのルートから単独で実行できます。引数なしではSKP版と同じ30サイトを対象に、各サイトで初回登録1回と再アクセス5回を計測します。
+
+```sh
+npm run measure:lcp-networkidle2
+REPEAT_COUNT=2 OUTPUT_XLSX=sample.xlsx npm run measure:lcp-networkidle2 -- https://example.com/
+```
+
+Chrome for TestingをPixel 5設定で起動し、サイトごとに独立したブラウザコンテキストを作ります。同じサイトではCookieを共有し、アクセスごとに新しいタブを開いてHTTPキャッシュを無効にします。初回は `networkidle2` 到達時に最大面積の候補を登録し、同じ面積なら描画時刻が遅い候補を採用します。
+
+再アクセスはXPathが一致しても `networkidle2` まで待ち、その後も既定で2秒間LCPの更新を観測します。時刻の基準はページの `performance.timeOrigin` です。LCP発生は `startTime`、検出はObserverのコールバックまたは未配信候補の回収時刻、受信はサーバが一致を確認した時刻です。
+
+- **計測結果**は再アクセスごとに1行です。`networkidle2－終了時点LCP` が正ならLCPが先、負ならnetworkidle2が先です。LCPが取得できない場合は空欄です。
+- **短縮時間**はnetworkidle2から処理開始採用時刻を引いた値です。採用時刻はXPath一致の受信とnetworkidle2の早い方です。画像化を開始できる時刻の差を示します。
+- **サイト別集計**は成功した再アクセスのみを対象に、平均、短縮時間の母標準偏差、先行回数を記録します。全サイトの行では平均値をサイト単位で平均し、回数を合計します。
+- **LCP更新履歴**には初回と再アクセスの全候補、面積、XPathを記録します。
+
+出力は既定で `lcp-networkidle2.xlsx` です。各アクセスの完了時に同じファイルを更新します。環境変数 `OUTPUT_XLSX` で保存先、`REPEAT_COUNT` で再アクセス回数、`POST_IDLE_OBSERVATION_MS` で追加観測時間を変更できます。独立した計測スクリプトの遷移上限は `NAVIGATION_TIMEOUT_MS` で指定し、既定は120000 ms、0で無効です。
+
+## ビューポート描画評価の起動
 
 依存パッケージとPuppeteerのChromeがインストールされた環境で、プロジェクトルートから実行します。
 
