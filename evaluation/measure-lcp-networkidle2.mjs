@@ -3,39 +3,7 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import ExcelJS from "exceljs";
 import puppeteer, { KnownDevices } from "puppeteer";
-
-const defaultSites = [
-  ["Google", "https://www.google.com/"],
-  ["Yahoo! JAPAN", "https://m.yahoo.co.jp/"],
-  ["YouTube", "https://m.youtube.com/"],
-  ["Yahoo!ニュース", "https://news.yahoo.co.jp/"],
-  ["Amazon", "https://www.amazon.co.jp/"],
-  ["NTTドコモ", "https://www.docomo.ne.jp/"],
-  ["X", "https://x.com/?mx=2"],
-  ["楽天市場", "https://www.rakuten.co.jp/"],
-  ["Google日本", "https://www.google.co.jp/"],
-  ["pixiv", "https://www.pixiv.net/"],
-  ["Yahoo!天気", "https://weather.yahoo.co.jp/weather/"],
-  ["アメブロ", "https://ameblo.jp/"],
-  ["Wikipedia", "https://www.wikipedia.org/"],
-  ["livedoor", "https://livedoor.com/lite/"],
-  ["tenki.jp", "https://tenki.jp/lite/"],
-  ["Instagram", "https://www.instagram.com/"],
-  ["Facebook", "https://m.facebook.com/"],
-  ["auポータル", "https://portal.auone.jp/"],
-  ["note", "https://note.com/"],
-  ["スポーツナビ", "https://sports.yahoo.co.jp/"],
-  ["NHK", "https://www.nhk.or.jp/"],
-  ["FC2", "https://fc2.com/"],
-  ["Yahoo!ショッピング", "https://shopping.yahoo.co.jp/"],
-  ["ニコニコ", "https://sp.nicovideo.jp/"],
-  ["BLOG.JP", "https://blog.jp/"],
-  ["コミックシーモア", "https://www.cmoa.jp/"],
-  ["ウェザーニュース", "https://weathernews.jp/"],
-  ["トリル", "https://trilltrill.jp/"],
-  ["小説家になろう", "https://syosetu.com/"],
-  ["メルカリ", "https://www.mercari.com/"],
-];
+import { sites as defaultSites } from "./sites.mjs";
 
 function integerSetting(name, fallback, minimum) {
   const value = Number(process.env[name] ?? fallback);
