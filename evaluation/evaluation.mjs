@@ -3,11 +3,41 @@
 import child_process from "child_process";
 import fs from "fs";
 import puppeteer from "puppeteer";
-import { sites } from "./sites.mjs";
 
 const FILE_PATH = "./first.json";
 
-const urlList = sites.map(([, url]) => url);
+const urlList = [
+  "https://www.google.com/",
+  "https://m.yahoo.co.jp/",
+  "https://m.youtube.com/",
+  "https://news.yahoo.co.jp/",
+  "https://www.amazon.co.jp/",
+  "https://www.docomo.ne.jp/",
+  "https://x.com/?mx=2",
+  "https://www.rakuten.co.jp/",
+  "https://www.google.co.jp/",
+  "https://www.pixiv.net/",
+  "https://weather.yahoo.co.jp/weather/",
+  "https://ameblo.jp/",
+  "https://www.wikipedia.org/",
+  "https://livedoor.com/lite/",
+  "https://tenki.jp/lite/",
+  "https://www.instagram.com/",
+  "https://m.facebook.com/",
+  "https://portal.auone.jp/",
+  "https://note.com/",
+  "https://sports.yahoo.co.jp/",
+  "https://www.nhk.or.jp/",
+  "https://fc2.com/",
+  "https://shopping.yahoo.co.jp/",
+  "https://sp.nicovideo.jp/",
+  "https://blog.jp/",
+  "https://www.cmoa.jp/",
+  "https://weathernews.jp/",
+  "https://trilltrill.jp/",
+  "https://syosetu.com/",
+  "https://www.mercari.com/",
+];
 
 const netSpeedList = [
   {
