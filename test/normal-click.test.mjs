@@ -16,7 +16,7 @@ import WebSocket from "ws";
 
 test(
   "the normal viewport browser forwards scaled Canvas clicks, serializes actions, and updates after navigation",
-  { timeout: 45000 },
+  { timeout: 120000 },
   async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "normal-click-"));
     const serverFile = path.resolve("dist/normal-tests/server.cjs");
@@ -84,6 +84,25 @@ test(
       }
       res.setHeader("Content-Type", "text/html");
       res.setHeader("Cache-Control", "no-store");
+      if (req.url === "/redirect") {
+        res.writeHead(302, { Location: "/interactive" }).end();
+        return;
+      }
+      if (req.url === "/interactive") {
+        res.end(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+          <body style="margin:0;background:white">
+            <p style="position:absolute;left:0;top:0;font-size:10px">A</p>
+            <button style="position:absolute;left:40px;top:80px;width:160px;height:60px" onclick="document.body.style.background='rgb(0,160,0)';fetch('/clicked')">Change color</button>
+            <a href="/next" style="position:absolute;left:240px;top:80px;width:160px;height:60px">Next page</a>
+            <script>
+              setTimeout(() => {
+                document.body.insertAdjacentHTML("beforeend", '<h1 style="position:absolute;left:40px;top:0;font-size:20px">LCP click target</h1>');
+              }, 100);
+              setTimeout(() => { document.body.style.background = "pink"; }, 350);
+            </script>
+          </body>`);
+        return;
+      }
       if (req.url === "/large") {
         res.end(`<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
           <body style="margin:0"><canvas width="393" height="1600"></canvas>
@@ -155,7 +174,7 @@ test(
       );
       raw.send(JSON.stringify({ action: "image", url: origin + "/queue" }));
       raw.send(JSON.stringify({ action: "click", x: 100, y: 100 }));
-      const deadline = Date.now() + 10000;
+      const deadline = Date.now() + 60000;
       while (frames.length < 2 && Date.now() < deadline) await delay(20);
       assert.equal(frames.length, 2, log);
       for (const [index, expected] of [
@@ -231,7 +250,8 @@ test(
         await page.$eval("#url-input", (input) => input.value),
         "https://www.yahoo.co.jp/",
       );
-      const url = origin + "/interactive";
+      const url = origin + "/redirect";
+      const finalUrl = origin + "/interactive";
       await page.$eval(
         "#url-input",
         (element, value) => {
@@ -240,16 +260,28 @@ test(
         url,
       );
       await page.click("#url-button");
-      await page.waitForFunction(() => window.__draws >= 1);
-      const displayedSize = await page.evaluate(() => {
+      await page.waitForFunction(() => window.__draws >= 1, { timeout: 60000 });
+      const initial = await page.evaluate(() => {
         const frame = window.__frames.at(-1);
         const canvas = document.querySelector("#browser");
         return {
+          frames: window.__frames.length,
+          draws: window.__draws,
+          quality: frame.quality,
+          finalUrl: frame.url,
+          address: document.querySelector("#url-input").value,
+          label: document.querySelector("#image-quality").value,
           actual: document.querySelector("#image-size").value,
+          bytes: frame.img.data.length,
           expected: `${frame.img.data.length.toLocaleString("ja-JP")} B（${canvas.width} × ${canvas.height} px）`,
         };
       });
-      assert.equal(displayedSize.actual, displayedSize.expected);
+      assert.equal(initial.frames, 1);
+      assert.equal(initial.draws, 1);
+      assert.equal(initial.finalUrl, finalUrl);
+      assert.equal(initial.address, url);
+      assert.equal(initial.label, String(initial.quality));
+      assert.equal(initial.actual, initial.expected);
       db = await open({
         filename: path.join(root, "json.db"),
         driver: sqlite3.Database,
@@ -257,7 +289,7 @@ test(
       const metricDeadline = Date.now() + 5000;
       let saved;
       do {
-        saved = await db.get("SELECT * FROM url WHERE url = ?", url);
+        saved = await db.get("SELECT * FROM url WHERE url = ?", finalUrl);
         if (saved?.image_lcp >= 0) break;
         await delay(20);
       } while (Date.now() < metricDeadline);
@@ -268,9 +300,27 @@ test(
       );
       assert.ok(
         candidates.count > 0,
-        "the revisit must have historical LCP candidates",
+        "the revisit must have historical LCP candidates " + log,
       );
-      await db.run("UPDATE url SET image_lcp = 5000 WHERE url = ?", url);
+      const measurements = await db.all(
+        "SELECT quality, score, bytes FROM webp_measurements WHERE url = ? ORDER BY quality",
+        url,
+      );
+      assert.deepEqual(
+        measurements.map(({ quality }) => quality),
+        [10, 20, 30, 40, 50, 60, 70, 80, 90, 100],
+      );
+      assert.ok(measurements.every(({ score }) => Number.isFinite(score)));
+      const selected = measurements.find(({ score }) => score >= 70);
+      assert.ok(selected);
+      assert.equal(initial.quality, selected.quality);
+      assert.equal(initial.bytes, selected.bytes);
+      assert.equal(
+        (await db.get("SELECT xpath FROM lcp_profiles WHERE url = ?", url))
+          .xpath,
+        "/html[1]/body[1]/h1[1]",
+      );
+      await db.run("UPDATE url SET image_lcp = 5000 WHERE url = ?", finalUrl);
       const previous = await page.evaluate(() => ({
         frames: window.__frames.length,
         draws: window.__draws,
@@ -278,7 +328,7 @@ test(
       await page.click("#url-button");
       await page.waitForFunction(
         (before) => window.__draws > before.draws,
-        {},
+        { timeout: 10000 },
         previous,
       );
       const revisitFrames = await page.evaluate(
@@ -286,8 +336,12 @@ test(
         previous,
       );
       assert.equal(revisitFrames.length, 1);
+      assert.equal(revisitFrames[0].requestUrl, url);
+      assert.equal(revisitFrames[0].url, finalUrl);
       assert.equal(revisitFrames[0].x, 0);
       assert.equal(revisitFrames[0].y, 0);
+      assert.equal(revisitFrames[0].quality, selected.quality);
+      assert.equal(revisitFrames[0].img.data.length, selected.bytes);
 
       async function clickCanvas(x, y, touch = false) {
         const point = await page.$eval(
@@ -318,6 +372,7 @@ test(
       );
       assert.ok(Math.abs(click.x - 100) < 1 && Math.abs(click.y - 100) < 1);
       assert.equal(clicked, 2);
+      assert.equal(await page.$eval("#url-input", (input) => input.value), url);
       const green = await page.$eval("#browser", (canvas) => [
         ...canvas.getContext("2d").getImageData(10, 200, 1, 1).data,
       ]);

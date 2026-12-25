@@ -5,7 +5,11 @@ import type { LcpCandidate } from "./page-lcp";
 
 const lcpListeners = new WeakMap<
   Page,
-  (id: string, candidates: LcpCandidate[]) => boolean
+  (
+    id: string,
+    candidates: LcpCandidate[],
+    largest: LcpCandidate | null,
+  ) => boolean
 >();
 
 export function canCaptureResponse(response: HTTPResponse): boolean {
@@ -16,8 +20,8 @@ export function canCaptureResponse(response: HTTPResponse): boolean {
 export async function installLcpNotifications(page: Page): Promise<void> {
   await page.exposeFunction(
     "notifySkpLcp",
-    (id: string, candidates: LcpCandidate[]) => {
-      return lcpListeners.get(page)?.(id, candidates) ?? false;
+    (id: string, candidates: LcpCandidate[], largest: LcpCandidate | null) => {
+      return lcpListeners.get(page)?.(id, candidates, largest) ?? false;
     },
   );
 }
@@ -26,12 +30,13 @@ export async function navigateForCapture(
   page: Page,
   url: string,
   savedXPath?: string | null,
+  captureReference = false,
 ) {
   const navigationId = randomUUID();
   const script = await page.evaluateOnNewDocument(
     observePageLcp,
     navigationId,
-    Boolean(savedXPath),
+    Boolean(savedXPath) || captureReference,
   );
   const controller = new AbortController();
   type Match = {
@@ -44,6 +49,9 @@ export async function navigateForCapture(
     resolveLcpMatch = resolve;
   });
   let mainResponse: HTTPResponse | undefined;
+  let reference:
+    | { candidate: LcpCandidate; png: Promise<Buffer | undefined> }
+    | undefined;
 
   function rememberMainResponse(response: HTTPResponse): void {
     const request = response.request();
@@ -52,7 +60,21 @@ export async function navigateForCapture(
     }
   }
 
-  if (savedXPath) {
+  if (captureReference) {
+    lcpListeners.set(page, (id, candidates, largest) => {
+      if (id !== navigationId || !largest || !Array.isArray(candidates))
+        return false;
+      // 同じ通知に複数の候補が含まれる場合、描画済みの画面を一度だけ撮影する。
+      reference = {
+        candidate: largest,
+        png: page.screenshot({ type: "png" }).catch((error) => {
+          console.error("LCP screenshot failed", error);
+          return undefined;
+        }),
+      };
+      return false;
+    });
+  } else if (savedXPath) {
     page.on("response", rememberMainResponse);
     lcpListeners.set(page, (id, candidates) => {
       if (
@@ -89,7 +111,21 @@ export async function navigateForCapture(
       ready.reason === "networkidle2"
         ? await page.evaluate(finishPageLcp, navigationId)
         : ready.candidate;
-    return { ...ready, candidate, startedAt, readyAt };
+    // takeRecords() で初めて最大候補を取得した場合は、その場で撮影する。
+    let referencePng: Buffer | undefined;
+    if (captureReference && candidate) {
+      const captured = reference?.candidate;
+      if (
+        captured?.startTime === candidate.startTime &&
+        captured.size === candidate.size &&
+        captured.xpath === candidate.xpath
+      ) {
+        referencePng = await reference?.png;
+      } else {
+        referencePng = await page.screenshot({ type: "png" });
+      }
+    }
+    return { ...ready, candidate, startedAt, readyAt, referencePng };
   } finally {
     controller.abort();
     lcpListeners.delete(page);

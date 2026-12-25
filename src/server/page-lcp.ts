@@ -8,6 +8,7 @@ interface PageWindow extends Window {
   notifySkpLcp: (
     navigationId: string,
     candidates: LcpCandidate[],
+    largest: LcpCandidate | null,
   ) => Promise<boolean>;
   finishSkpLcp?: (navigationId: string) => LcpCandidate | null | undefined;
 }
@@ -63,7 +64,7 @@ export function observePageLcp(navigationId: string, notify: boolean): void {
     const candidates = collect(list.getEntries());
     if (notify) {
       void pageWindow
-        .notifySkpLcp(navigationId, candidates)
+        .notifySkpLcp(navigationId, candidates, largest)
         .then((matched) => {
           if (matched) pageWindow.finishSkpLcp?.(navigationId);
         })

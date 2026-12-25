@@ -2,6 +2,8 @@
 
 ## 通常利用のブラウザ
 
+SSIMULACRA2の実行にはNode.js 22以上が必要です。
+
 ```sh
 npm run build:server
 npm run build:client
@@ -17,6 +19,37 @@ WebSocketは表示中のページと同じホスト・ポートに接続しま�
 
 ```sh
 node --test test/normal-click.test.mjs
+```
+
+### URLごとのWebP品質の決定
+
+通常利用では、未計測のリクエストURLに対してLCP通知ごとにビューポートをPNGで撮影します。
+リダイレクト後もアドレス欄にはリクエストURLを保持し、再送時に同じ計測結果を使います。
+同じ通知に複数の候補が含まれる場合は1枚を共有します。networkidle2で面積が最大の候補を確定し、同面積なら後の候補を選びます。
+撮影は通知を受けてから行うため、描画時刻との間に遅延があります。確定時に初めて取得した候補は、その時点で撮影します。
+
+初回は最大候補のPNGからWebPを品質10〜100の10刻みで生成します。
+各WebPを復号し、元のPNGと同じ解像度のsRGB画像としてSSIMULACRA2で比較します。
+スコア70は、元画像を見ていない平均的な観察者が圧縮による劣化に気づきにくい目安です。
+[SSIMULACRA2の評価基準](https://github.com/cloudinary/ssimulacra2/blob/main/README.md)
+
+スコア70以上の最小の品質値を採用します。全水準が70未満なら可逆WebPを使います。
+初回は計測結果を保存してから、最大候補のPNGを採用した品質で圧縮して1枚だけ配信します。
+再訪時は保存したXPathに対応するLCP通知またはnetworkidle2のうち、先に到達した時点で撮影し、保存した計測結果から選んだ品質で配信します。
+LCPが得られない場合や計測失敗時は可逆WebPで配信し、次回のアクセスで再計測します。
+すべての接続でブラウザを共有するため、初回計測中に届いた操作は計測完了まで待機します。
+ページの内容が変わると、同じ品質値でもスコアは変わります。
+
+サーバーの `json.db` で、最大候補のXPath、面積、描画時刻と各品質値のスコア・サイズを確認できます。
+次のSQLは採用する品質値に印を付けます。
+
+```sql
+SELECT p.url, p.xpath, p.size, p.start_time, m.quality, m.score,
+       m.reference_bytes, m.bytes,
+       m.quality = MIN(CASE WHEN m.score >= 70 THEN m.quality END)
+         OVER (PARTITION BY m.url) AS selected
+FROM webp_measurements m JOIN lcp_profiles p ON p.url = m.url
+ORDER BY p.url, m.quality;
 ```
 
 ## Getting started

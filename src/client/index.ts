@@ -3,6 +3,7 @@
 let startTime = 0;
 let endTime = 0;
 let lcp = 0;
+let frameId = 0;
 
 /**
  * 送信ボダン要素の取得
@@ -50,13 +51,17 @@ const renderSite = (
   blob: Blob,
   viewportWidth: number,
   viewportHeight: number,
+  quality: number | null,
 ): void => {
+  const id = ++frameId;
   const ctx: CanvasRenderingContext2D = browser.getContext("2d")!;
   const image: HTMLImageElement = new Image();
   const imgUrl: string = URL.createObjectURL(blob);
 
   // 画像がloadされた場合
   image.addEventListener("load", () => {
+    URL.revokeObjectURL(imgUrl);
+    if (id !== frameId) return;
     if (
       browser.width !== image.naturalWidth ||
       browser.height !== image.naturalHeight
@@ -68,7 +73,7 @@ const renderSite = (
     pageViewport = { width: viewportWidth, height: viewportHeight };
     endTime = performance.now();
     imageSize.value = `${blob.size.toLocaleString("ja-JP")} B（${image.naturalWidth} × ${image.naturalHeight} px）`;
-    URL.revokeObjectURL(imgUrl);
+    imageQuality.value = quality === null ? "可逆" : String(quality);
     if (lcp === 0) {
       lcp = endTime - startTime;
       const data = {
@@ -89,9 +94,12 @@ const urlButton: HTMLButtonElement = getButton("url-button");
 const urlInput: HTMLInputElement = getUrlInput();
 let pageViewport: { width: number; height: number } | null = null;
 const imageSize = document.querySelector<HTMLOutputElement>("#image-size")!;
+const imageQuality =
+  document.querySelector<HTMLOutputElement>("#image-quality")!;
 
 // 送信ボダンが押されたときの処理
 urlButton.addEventListener("click", () => {
+  frameId++;
   lcp = 0;
   startTime = performance.now();
   const url: string = urlInput.value;
@@ -140,8 +148,9 @@ webSocket.onmessage = (event) => {
   const res = JSON.parse(event.data);
   const arrayBuffer = new Uint8Array(res.img.data);
   const blob: Blob = new Blob([arrayBuffer.buffer], { type: "image/webp" });
-  urlInput.value = res.url;
-  renderSite(blob, res.viewportWidth, res.viewportHeight);
+  // リダイレクト後も、再送時には同じURLの計測結果を使う。
+  urlInput.value = res.requestUrl ?? res.url;
+  renderSite(blob, res.viewportWidth, res.viewportHeight, res.quality);
 };
 
 // モバイル端末の情報をサーバに送信する

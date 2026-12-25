@@ -13,6 +13,7 @@ import { WSRequest } from "./types/wsRequest";
 import { WSResponse } from "./types/wsResponse";
 import { UrlRepository } from "./repository/url.repository";
 import { LcpRepository } from "./repository/lcp.repository";
+import { encodeWebp, measureWebp } from "./webp-quality";
 import {
   installLcpNotifications,
   navigateForCapture,
@@ -93,6 +94,9 @@ async function main(): Promise<void> {
   // WebSocketサーバの処理
   // 全接続で同じ Page を使うため、遷移と撮影を直列化する。
   let queue = Promise.resolve();
+  let webpQuality: number | null = null;
+  let requestUrl = "";
+
   wss.on("connection", (ws: WebSocket) => {
     console.log("Client connected.");
 
@@ -140,24 +144,43 @@ async function main(): Promise<void> {
      * @param req リクエスト情報
      */
     const getImage = async (req: WSRequest): Promise<void> => {
-      const profile = await lcpRepository.find(req.url);
-      const { candidate } = await navigateForCapture(
+      const url = req.url;
+      const profile = await lcpRepository.find(url);
+      const measured = Boolean(profile?.measured);
+      const { candidate, referencePng } = await navigateForCapture(
         page,
-        req.url,
-        profile?.xpath,
+        url,
+        measured ? profile?.xpath : null,
+        !measured,
       );
+      requestUrl = url;
+      webpQuality = profile?.quality ?? null;
       const finalUrl = page.url();
       await urlRepository.save(finalUrl);
       await urlRepository.incrementAccessNumByUrl(finalUrl);
-      if (!profile && candidate !== undefined) {
-        await lcpRepository.save(req.url, finalUrl, candidate);
+      if (!measured && candidate !== undefined) {
+        await lcpRepository.save(url, finalUrl, candidate);
       }
 
       await page.evaluate(() => {
         window.scrollTo(0, 0);
       });
 
-      await sendViewport();
+      // 最大LCPの画像を評価し、採用する品質が確定してから初回の1枚を送る。
+      if (referencePng) {
+        try {
+          const results = await measureWebp(referencePng);
+          await lcpRepository.saveMeasurements(
+            url,
+            referencePng.length,
+            results,
+          );
+          webpQuality = (await lcpRepository.find(url))?.quality ?? null;
+        } catch (error) {
+          console.error("WebP measurement failed", error);
+        }
+      }
+      await sendViewport(referencePng);
     };
 
     /**
@@ -190,6 +213,7 @@ async function main(): Promise<void> {
      * クライアントのクリックを転送し、更新後のビューポート画像を送信する。
      */
     const clickBrowser = async (req: WSRequest): Promise<void> => {
+      const previousUrl = page.url();
       const navigation = page
         .waitForNavigation({ waitUntil: "domcontentloaded", timeout: 30000 })
         .catch(() => null);
@@ -198,18 +222,22 @@ async function main(): Promise<void> {
         navigation,
         new Promise((resolve) => setTimeout(resolve, 300)),
       ]);
+      if (page.url() !== previousUrl) {
+        requestUrl = page.url();
+        webpQuality = (await lcpRepository.find(requestUrl))?.quality ?? null;
+      }
 
       await sendViewport();
     };
 
-    const sendViewport = async (): Promise<void> => {
-      const screenshot = await page.screenshot({
-        type: "webp",
-        fullPage: false,
-      });
+    const sendViewport = async (referencePng?: Buffer): Promise<void> => {
+      const png = referencePng ?? (await page.screenshot({ type: "png" }));
+      const screenshot = await encodeWebp(png, webpQuality);
       const res: WSResponse = {
         url: page.url(),
+        requestUrl,
         img: screenshot,
+        quality: webpQuality,
         viewportWidth: device.viewport.width,
         viewportHeight: device.viewport.height,
         x: 0,
