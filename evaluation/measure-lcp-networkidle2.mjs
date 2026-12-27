@@ -28,13 +28,13 @@ const defaultSites = [
   ["Rakuten", "https://www.rakuten.com/"],
   ["Microsoft Cloud", "https://cloud.microsoft/"],
   ["食べログ", "https://tabelog.com/"],
-  ["楽天証券", "https://www.rakuten-sec.co.jp/"],
   ["Yahoo!天気", "https://weather.yahoo.co.jp/weather/"],
   ["tenki.jp", "https://tenki.jp/lite/"],
   ["Yahoo!ショッピング", "https://shopping.yahoo.co.jp/"],
   ["LINE", "https://line.me/"],
   ["GameWith", "https://gamewith.jp/"],
-  ["小説家になろう", "https://syosetu.com/"]
+  ["小説家になろう", "https://syosetu.com/"],
+  ["ライブドア", "https://livedoor.jp/"]
 ];
 
 function integerSetting(name, fallback, minimum) {
