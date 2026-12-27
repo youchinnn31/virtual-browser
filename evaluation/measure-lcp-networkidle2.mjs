@@ -21,9 +21,7 @@ const defaultSites = [
   ["Google日本", "https://www.google.co.jp/"],
   ["Wikipedia", "https://www.wikipedia.org/"],
   ["Gemini", "https://gemini.google.com/"],
-  ["auポータル", "https://portal.auone.jp/"],
   ["アメブロ", "https://ameblo.jp/"],
-  ["サイボウズ", "https://cybouzu.com/"],
   ["トリル", "https://trilltrill.jp/"],
   ["Rakuten", "https://www.rakuten.com/"],
   ["Microsoft Cloud", "https://cloud.microsoft/"],
@@ -34,7 +32,9 @@ const defaultSites = [
   ["LINE", "https://line.me/"],
   ["GameWith", "https://gamewith.jp/"],
   ["小説家になろう", "https://syosetu.com/"],
-  ["ライブドア", "https://livedoor.jp/"]
+  ["ブログ", "https://blog.jp/"],
+  ["ウェザー", "https://weather.com/"],
+  ["ウェザーニュース", "https://weathernews.jp/"]
 ];
 
 function integerSetting(name, fallback, minimum) {
