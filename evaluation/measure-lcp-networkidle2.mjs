@@ -30,11 +30,11 @@ const defaultSites = [
   ["Yahoo!ショッピング", "https://shopping.yahoo.co.jp/"],
   ["LINE", "https://line.me/"],
   ["GameWith", "https://gamewith.jp/"],
-  ["小説家になろう", "https://syosetu.com/"],
   ["ブログ", "https://blog.jp/"],
   ["ウェザーニュース", "https://weathernews.jp/"],
   ["fc2", "https://fc2.com/"],
-  ["クロネコヤマト", "https://kuronekoyamato.co.jp/"]
+  ["クロネコヤマト", "https://www.kuronekoyamato.co.jp/"],
+  ["日刊スポーツ", "https://www.nikkansports.com/"]
 ];
 
 function integerSetting(name, fallback, minimum) {
