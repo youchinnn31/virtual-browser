@@ -2,6 +2,7 @@
 
 通常用の `src/server/index.ts` は使わず、独立した `src/evaluation/index.ts` を起動します。
 画像処理と評価進行は評価用の `index.ts` に実装しています。
+SSIMULACRA2を使うため、Node.js 22以上が必要です。
 
 ## LCPとnetworkidle2の発生順を比較する
 
@@ -86,7 +87,12 @@ Puppeteerはサーバ側のページ取得・画像化に使用します。
 
 再アクセスでは、LCP通知に含まれる全候補のXPathを初回のXPathと照合します。XPathは要素名と同名の兄弟要素内での順番から生成します。サーバが一致通知を受け取るか、`networkidle2` に到達するか、先に成立した条件で撮影に進みます。初回に候補やXPathを取得できなければ `networkidle2` を待ちます。
 
-初回・再アクセスともに、ページ先頭のビューポート全体を撮影し、WebP画像1枚を送信します。
+初回はLCP通知ごとにビューポート全体をPNGで撮影し、選定した最大候補に対応するPNGを基準にします。品質10〜100を10刻みで試し、復号したWebPと基準のPNGをSSIMULACRA2で比較します。スコア70以上の最小の品質値で初回の画像を配信し、同じ評価内の再アクセスでもその品質を使います。再アクセスでは撮影したPNGをこの品質でWebPに変換します。
+
+全水準が70未満の場合、LCP候補が得られない場合、または品質測定に失敗した場合は可逆WebPで配信します。初回の品質測定時間も1アクセスの上限に含まれます。
+`evaluation.sqlite` の `webp_measurements` に評価ID、品質、スコア、WebPのバイト数を保存します。しきい値は `runs.metadata_json` の `webpMinScore` に記録します。
+
+初回・再アクセスともに、ビューポート全体のWebP画像1枚を送信します。
 サーバはSKP版と同じPuppeteerのPixel 5設定で撮影します。CSSビューポートは393 × 851、DPRは3で、WebP画像の寸法は1179 × 2553 pxです。
 Canvasは画像を元のピクセル寸法で描画し、画面上では表示幅に合わせます。転送サイズを抑えるための画像の縮小処理はありません。
 接続時の端末情報はDBに保存し、撮影時のデバイス設定は実行メタデータに保存します。
@@ -157,8 +163,8 @@ CSVはUTF-8 BOM付きです。NULLは空欄で、失敗を0msには変換しま�
 | ④    | `④_server_candidate_info_ms`       | 撮影条件成立 → 候補回収・監視解除の完了                           |
 | ⑤    | `⑤_server_until_target_capture_ms` | 候補回収・監視解除の完了 → ビューポート撮影直前                   |
 | ⑥    | `⑥_server_capture_ms`              | 対象画像のscreenshot直前 → 解決直後                               |
-| ⑦    | `⑦_server_compression_ms`          | 互換用の縮小・圧縮区間（0 ms）                                    |
-| ⑧    | `⑧_server_payload_ms`              | 撮影完了 → 画像等のJSON化完了後の送信直前                         |
+| ⑦    | `⑦_server_compression_ms`          | PNG取得完了 → WebP圧縮完了（初回は品質測定も含む）                |
+| ⑧    | `⑧_server_payload_ms`              | 圧縮完了 → 画像等のJSON化完了後の送信直前                         |
 | ⑩    | `⑩_client_json_parse_ms`           | 端末の受信処理開始 → JSON解析完了                                 |
 | ⑪    | `⑪_client_image_prepare_ms`        | JSON解析完了 → Uint8Array・Blob・URL等を準備してimage.src設定直前 |
 | ⑫    | `⑫_client_load_wait_ms`            | image.src設定直前 → loadコールバック開始                          |
@@ -166,6 +172,7 @@ CSVはUTF-8 BOM付きです。NULLは空欄で、失敗を0msには変換しま�
 
 全区間が有効な場合、この12列の合計は同じ行の `first_image_ms` と一致します。
 ⑤には撮影位置をページ先頭に戻す処理を含みます。
+初回にLCP通知時のPNGを使う場合、撮影は③または④の間に行われます。⑥は取得済みのPNGを取り出す時間です。
 ⑫は読み込み・イベント通知待ちであり、純粋な画像デコード時間ではありません。⑬も物理画面への表示完了を表す値ではありません。
 ①と⑨は個別に測りません。差分には要求の生成、送受信キュー、WebSocket内部処理、受信イベントの実行待ちなども含みます。
 

@@ -4,6 +4,7 @@ import path from "node:path";
 import sqlite3 from "sqlite3";
 import { open, type Database } from "sqlite";
 import type { LcpCandidate } from "../server/page-lcp";
+import type { WebpMeasurement } from "../server/webp-quality";
 import type {
   Candidate,
   DeviceInfo,
@@ -71,6 +72,11 @@ export class EvaluationStore {
         CREATE TABLE candidates (
           id INTEGER PRIMARY KEY, evaluation_id TEXT NOT NULL REFERENCES evaluations(id),
           url TEXT NOT NULL, lcp_ms REAL NOT NULL, xpath TEXT, size REAL
+        );
+        CREATE TABLE webp_measurements (
+          evaluation_id TEXT NOT NULL REFERENCES evaluations(id),
+          quality INTEGER NOT NULL, score REAL NOT NULL, bytes INTEGER NOT NULL,
+          PRIMARY KEY (evaluation_id, quality)
         );
         CREATE TABLE trials (
           trial_id TEXT PRIMARY KEY, evaluation_id TEXT NOT NULL REFERENCES evaluations(id),
@@ -190,6 +196,7 @@ export class EvaluationStore {
     result: TrialResult,
     events: TimingEvent[] = [],
     initialCandidate?: LcpCandidate | null,
+    measurements: WebpMeasurement[] = [],
   ): Promise<void> {
     await this.db.exec("BEGIN TRANSACTION");
     try {
@@ -225,6 +232,15 @@ export class EvaluationStore {
           initialCandidate.startTime,
           initialCandidate.xpath,
           initialCandidate.size,
+        );
+      }
+      if (measurements.length) {
+        await this.db.run(
+          `INSERT INTO webp_measurements (evaluation_id, quality, score, bytes)
+           SELECT ?, value ->> 'quality', value ->> 'score', value ->> 'bytes'
+           FROM json_each(?)`,
+          result.evaluationId,
+          JSON.stringify(measurements),
         );
       }
       const columns = BREAKDOWN_COLUMNS.map(([, column]) => column);

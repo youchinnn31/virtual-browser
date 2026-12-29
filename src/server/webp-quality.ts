@@ -1,5 +1,7 @@
 import sharp from "sharp";
 
+export const MIN_WEBP_SCORE = 70;
+
 export interface WebpMeasurement {
   quality: number;
   score: number;
@@ -25,13 +27,17 @@ async function decodeRgb(image: Buffer) {
   return { data, width: info.width, height: info.height };
 }
 
-export async function measureWebp(png: Buffer): Promise<WebpMeasurement[]> {
+export async function measureWebp(
+  png: Buffer,
+  signal?: AbortSignal,
+): Promise<WebpMeasurement[]> {
   const { createPool } = await import("bytecut-ssimulacra2");
   const reference = await decodeRgb(png);
   const pool = createPool({ size: 1 });
   try {
     const measurements: WebpMeasurement[] = [];
     for (let quality = 10; quality <= 100; quality += 10) {
+      signal?.throwIfAborted();
       const webp = await encodeWebp(png, quality);
       const score = await pool.score(reference, await decodeRgb(webp));
       if (!Number.isFinite(score)) throw new Error("Invalid SSIMULACRA2 score");

@@ -1,6 +1,7 @@
 import type { Database } from "sqlite3";
 import type { LcpCandidate } from "../page-lcp";
 import type { WebpMeasurement } from "../webp-quality";
+import { MIN_WEBP_SCORE } from "../webp-quality";
 
 interface LcpProfile {
   xpath: string | null;
@@ -40,7 +41,7 @@ export class LcpRepository {
     return new Promise((resolve, reject) => {
       this.db.get(
         `SELECT p.xpath, COUNT(m.quality) AS measured,
-          MIN(CASE WHEN m.score >= 70 THEN m.quality END) AS quality
+          MIN(CASE WHEN m.score >= ${MIN_WEBP_SCORE} THEN m.quality END) AS quality
           FROM lcp_profiles p LEFT JOIN webp_measurements m ON m.url = p.url
           WHERE p.url = ? GROUP BY p.url`,
         url,

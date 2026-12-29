@@ -12,6 +12,12 @@ import {
   navigateForCapture,
 } from "../server/navigate-for-capture";
 import type { LcpCandidate } from "../server/page-lcp";
+import {
+  encodeWebp,
+  measureWebp,
+  MIN_WEBP_SCORE,
+  type WebpMeasurement,
+} from "../server/webp-quality";
 import WebSocket, { WebSocketServer } from "ws";
 import {
   parseClientMessage,
@@ -195,16 +201,30 @@ async function renderViewport(
   page: Page,
   trial: ActiveTrial,
   url: string,
-): Promise<void> {
+  quality: number | null,
+  referencePng?: Buffer,
+): Promise<{ quality: number | null; measurements: WebpMeasurement[] }> {
   check(trial.abort.signal);
   await page.evaluate(() => window.scrollTo(0, 0));
   const imageIndex = trial.sentCount + 1;
   markServer(trial, "capture_start", imageIndex);
-  const screenshot = await page.screenshot({ type: "webp", fullPage: false });
-  const captureEndedAt = performance.now();
-  markServer(trial, "capture_end", imageIndex, captureEndedAt);
-  // The existing timing schema retains a zero-length compression interval.
-  markServer(trial, "compression_end", imageIndex, captureEndedAt);
+  const png = referencePng ?? (await page.screenshot({ type: "png" }));
+  markServer(trial, "capture_end", imageIndex);
+  let measurements: WebpMeasurement[] = [];
+  if (referencePng) {
+    try {
+      measurements = await measureWebp(referencePng, trial.abort.signal);
+      quality =
+        measurements.find(({ score }) => score >= MIN_WEBP_SCORE)?.quality ??
+        null;
+    } catch (error) {
+      check(trial.abort.signal);
+      console.error("WebP measurement failed", error);
+    }
+  }
+  check(trial.abort.signal);
+  const screenshot = await encodeWebp(png, quality);
+  markServer(trial, "compression_end", imageIndex);
   check(trial.abort.signal);
   trial.sentCount++;
   trial.imageKinds.set(imageIndex, "viewport");
@@ -230,6 +250,7 @@ async function renderViewport(
     kind: "viewport",
     imageCount: trial.sentCount,
   });
+  return { quality, measurements };
 }
 
 async function runTrial(
@@ -239,7 +260,8 @@ async function runTrial(
   phase: Phase,
   visitIndex: number,
   savedXPath?: string | null,
-): Promise<TrialResult> {
+  webpQuality: number | null = null,
+): Promise<{ result: TrialResult; webpQuality: number | null }> {
   const store = session.store!;
   const trialId = await store.beginTrial(
     evaluation.evaluationId,
@@ -273,6 +295,7 @@ async function runTrial(
     session.config.trialTimeoutMs,
   );
   let initialCandidate: LcpCandidate | null | undefined;
+  let measurements: WebpMeasurement[] = [];
   const result: TrialResult = {
     trialId,
     evaluationId: evaluation.evaluationId,
@@ -320,6 +343,7 @@ async function runTrial(
       page,
       evaluation.url,
       savedXPath,
+      phase === "initial",
     );
     const { startedAt, readyAt, reason, candidate } = navigation;
     markServer(trial, "navigation_start", 0, startedAt);
@@ -330,7 +354,16 @@ async function runTrial(
     check(trial.abort.signal);
     result.finalUrl = page.url();
     markServer(trial, "candidates_ready");
-    await renderViewport(session, page, trial, result.finalUrl);
+    const rendered = await renderViewport(
+      session,
+      page,
+      trial,
+      result.finalUrl,
+      webpQuality,
+      navigation.referencePng,
+    );
+    webpQuality = rendered.quality;
+    measurements = rendered.measurements;
     const acknowledgement = await complete;
     check(trial.abort.signal);
     if (acknowledgement.action !== "trial:complete" || !trial.metric)
@@ -382,9 +415,14 @@ async function runTrial(
     if (!trial.abort.signal.aborted)
       trial.abort.abort(new Error("trial_finished"));
   }
-  await store.finishTrial(result, trial.timingEvents, initialCandidate);
+  await store.finishTrial(
+    result,
+    trial.timingEvents,
+    initialCandidate,
+    measurements,
+  );
   notify(session.ws, { action: "trial:saved", result });
-  return result;
+  return { result, webpQuality };
 }
 
 async function skipTrials(
@@ -434,7 +472,7 @@ async function runEvaluation(
   try {
     await installLcpNotifications(page);
     const initial = await runTrial(session, page, evaluation, "initial", 0);
-    if (initial.status !== "success") {
+    if (initial.result.status !== "success") {
       await skipTrials(session, evaluation, 1, "initial_access_failed");
       return;
     }
@@ -443,13 +481,14 @@ async function runEvaluation(
     );
     for (let index = 1; index <= evaluation.revisitCount; index++) {
       check(session.abort.signal);
-      const result = await runTrial(
+      const { result } = await runTrial(
         session,
         page,
         evaluation,
         "revisit",
         index,
         target?.xpath,
+        initial.webpQuality,
       );
       if (result.status !== "success" && page.isClosed()) {
         // Replacing the browser would change the within-evaluation cache state.
@@ -541,6 +580,7 @@ async function main(): Promise<void> {
           navigationWaitUntil: "networkidle2",
           revisitCaptureTrigger: "lcp-match-or-networkidle2",
           renderingPolicy: "viewport-only",
+          webpMinScore: MIN_WEBP_SCORE,
           protocolVersion: 2,
         },
       );

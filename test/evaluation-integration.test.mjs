@@ -88,7 +88,7 @@ async function runClient(port, config, options = {}) {
     const timeout = setTimeout(() => {
       ws.terminate();
       reject(new Error("Test client timed out"));
-    }, 90000);
+    }, 300000);
     ws.on("error", reject);
     ws.on("message", (raw) => {
       void (async () => {
@@ -189,7 +189,7 @@ async function runClient(port, config, options = {}) {
 
 test(
   "standalone evaluation server preserves first/revisit boundaries, rendering completion, and partial results",
-  { timeout: 120000 },
+  { timeout: 480000 },
   async (t) => {
     const root = await fs.mkdtemp(
       path.join(os.tmpdir(), "evaluation-integration-"),
@@ -218,7 +218,10 @@ test(
         return;
       }
       res.setHeader("Content-Type", "text/html; charset=utf-8");
-      if (url === "/missing") {
+      if (url === "/timeout") {
+        // LCPのないページで、品質測定を待たずに描画完了待ちのタイムアウトを検証する。
+        res.end("<html><body></body></html>");
+      } else if (url === "/missing") {
         res.end(
           `<html><body>${visit === 3 ? "<h1></h1>" : ""}<h1 id="${visit === 1 ? "initial-only" : "replacement"}">Visible content</h1></body></html>`,
         );
@@ -261,7 +264,7 @@ test(
               urls: [origin + "/a", origin + "/b"],
               profiles: ["128kbps", "1024kbps"],
               revisitCount: 5,
-              trialTimeoutMs: 20000,
+              trialTimeoutMs: 60000,
             },
             { injectStaleMessage: true },
           );
@@ -347,7 +350,7 @@ test(
             urls: [origin + "/missing"],
             profiles: ["test"],
             revisitCount: 2,
-            trialTimeoutMs: 20000,
+            trialTimeoutMs: 60000,
           });
           const revisits = result.messages.filter(
             (message) =>
@@ -370,6 +373,21 @@ test(
             assert.equal(candidates.length, 1);
             assert.equal(candidates[0].xpath, "/html[1]/body[1]/h1[1]");
             assert.ok(candidates[0].size > 0);
+            const measurements = await db.all(
+              "SELECT quality, score, bytes FROM webp_measurements ORDER BY quality",
+            );
+            assert.deepEqual(
+              measurements.map(({ quality }) => quality),
+              [10, 20, 30, 40, 50, 60, 70, 80, 90, 100],
+            );
+            const selected = measurements.find(({ score }) => score >= 70);
+            assert.ok(selected);
+            const [initial, revisit] = result.trials.values();
+            assert.equal(initial.images[0].img.data.length, selected.bytes);
+            assert.deepEqual(
+              revisit.images[0].img.data,
+              initial.images[0].img.data,
+            );
             const triggers = await db.all(
               `SELECT event_name FROM timing_events JOIN trials USING(trial_id)
                WHERE event_name LIKE 'capture_trigger_%' ORDER BY visit_index`,
@@ -415,7 +433,7 @@ test(
             urls: [origin + "/navigation-failure"],
             profiles: ["test"],
             revisitCount: 1,
-            trialTimeoutMs: 20000,
+            trialTimeoutMs: 60000,
           });
           const revisit = result.messages.find(
             (message) =>
@@ -452,6 +470,9 @@ test(
           ).result;
           assert.equal(initial.status, "failed");
           assert.equal(initial.firstImageMs, 1);
+          const [trial] = result.trials.values();
+          const image = Buffer.from(trial.images[0].img.data);
+          assert.equal(image.toString("ascii", 12, 16), "VP8L");
           assert.equal(initial.allImagesMs, null);
           assert.equal(initial.navigationMs, null);
           assert.equal(initial.error, "trial_timeout");
@@ -475,7 +496,7 @@ test(
               urls: [origin + "/invalid-timing"],
               profiles: ["test"],
               revisitCount: 1,
-              trialTimeoutMs: 20000,
+              trialTimeoutMs: 60000,
             },
             { invalidTiming: true },
           );
@@ -506,7 +527,7 @@ test(
               urls: [origin + "/viewport-failure"],
               profiles: ["test"],
               revisitCount: 1,
-              trialTimeoutMs: 20000,
+              trialTimeoutMs: 60000,
             },
             { failViewport: true },
           );

@@ -31,7 +31,7 @@ function canvasGeometry() {
 
 test(
   "mobile evaluation preserves the normal page geometry, renders images, exports medians, and aborts when backgrounded",
-  { timeout: 90000 },
+  { timeout: 180000 },
   async () => {
     const root = await fs.mkdtemp(
       path.join(os.tmpdir(), "evaluation-browser-"),
@@ -289,7 +289,7 @@ test(
       await page.waitForFunction(
         () =>
           document.querySelector("#status").textContent.includes("評価が終了"),
-        { timeout: 45000 },
+        { timeout: 150000 },
       );
       assert.deepEqual(errors, []);
       assert.deepEqual(
@@ -422,6 +422,7 @@ test(
             JSON.stringify(breakdown),
           );
           assert.equal(breakdown.first_image_kind, "viewport");
+          assert.ok(breakdown.server_compression_ms > 0);
           assert.equal(breakdown.server_navigation_ms, value.navigation_ms);
           assert.ok(
             Math.abs(
