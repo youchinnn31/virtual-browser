@@ -235,6 +235,7 @@ async function renderViewport(
     kind: "viewport",
     url,
     img: screenshot.toJSON(),
+    quality,
     x: 0,
     y: 0,
     xpath: null,

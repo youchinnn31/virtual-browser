@@ -26,6 +26,8 @@ const profileName = document.querySelector<HTMLElement>("#profile-name")!;
 const trialUrl = document.querySelector<HTMLElement>("#trial-url")!;
 const canvas = document.querySelector<HTMLCanvasElement>("#browser")!;
 const imageSize = document.querySelector<HTMLOutputElement>("#image-size")!;
+const imageQuality =
+  document.querySelector<HTMLOutputElement>("#image-quality")!;
 const context = canvas.getContext("2d")!;
 const summaries =
   document.querySelector<HTMLTableSectionElement>("#summaries")!;
@@ -231,6 +233,8 @@ function renderImage(
         statusElement.textContent = `ビューポート：${formatTime(elapsed)}`;
       }
       imageSize.value = `${blob.size.toLocaleString("ja-JP")} B（${image.naturalWidth} × ${image.naturalHeight} px）`;
+      imageQuality.value =
+        message.quality === null ? "可逆" : String(message.quality);
       trial.rendered.add(message.imageIndex);
       completeIfRendered(trial);
     } catch {
@@ -321,6 +325,7 @@ function receive(
       });
       context.clearRect(0, 0, canvas.width, canvas.height);
       imageSize.value = "—";
+      imageQuality.value = "—";
       trialUrl.textContent = `${message.profile} · ${message.url}`;
       statusElement.textContent =
         message.phase === "initial"

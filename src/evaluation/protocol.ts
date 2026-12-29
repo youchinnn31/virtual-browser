@@ -119,6 +119,7 @@ export type ServerMessage =
       kind: ImageKind;
       url: string;
       img: { type: "Buffer"; data: number[] };
+      quality: number | null;
       x: number;
       y: number;
       xpath: string | null;
